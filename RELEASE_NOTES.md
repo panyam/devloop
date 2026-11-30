@@ -1,5 +1,17 @@
 # Devloop Release Notes
 
+## [v0.1.5] - 2026-11-29
+
+This patch release fixes dagbump's build check in repos that commit a `go.work` file, and leaves zero pseudo-version requires alone at a release. It also moves devloop to gocurrent v0.1.4.
+
+### Fixed
+- dagbump now runs its go commands with `GOWORK=off`. In a repo that commits a `go.work`, the build check used to run in workspace mode and fail, because workspace mode refuses `-mod=mod`. The check now builds against the `go.mod` requires, so it uses the released dependencies (PR 22).
+
+- At a release, a follower module whose require of a tagged module is Go's zero pseudo-version (`v0.0.0-00010101000000-000000000000`, which `go mod edit` writes beside a replace) keeps that require, as a `v0.0.0` require already did (PR 23).
+
+### Dependencies
+- github.com/panyam/gocurrent v0.1.3 -> v0.1.4
+
 ## [v0.1.4] - 2026-11-21
 
 devloop v0.1.4 fixes a dagbump release failure on followers whose replace names a version, and builds with go1.26.11.
