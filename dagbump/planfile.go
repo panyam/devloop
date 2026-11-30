@@ -373,6 +373,9 @@ Pick the bump:
 - major: a breaking change to a public API, at 1.0 or later
 - minor: new API or behaviour; also a breaking change before 1.0
 - patch: fixes, docs, internal changes, or a release that only moves dependencies
+- minor at least when counted_commits is more than %d, even if every change is a
+  fix; say so in the opening paragraph. counted_commits leaves out dependency
+  bumps and docs: and chore: commits.
 
 Reply with front matter, then the notes in markdown, and nothing else:
 
@@ -396,33 +399,15 @@ func FillNotes(pf *PlanFile, opts NotesOptions) error {
 	if opts.Jobs < 1 {
 		opts.Jobs = 1
 	}
-	planned := func() map[string]string {
-		out := map[string]string{}
-		for _, pu := range pf.Units {
-			if pu.Skip {
-				continue
-			}
-			v := pu.Version
-			if v == "" && pu.Bump != "" && pu.Current != "" {
-				v, _ = NextVersion(pu.Current, pu.Bump)
-			}
-			if v != "" {
-				out[pu.Unit] = v
-			}
-		}
-		return out
-	}
 	maxWave := 0
-	skipped := map[string]bool{}
 	for _, pu := range pf.Units {
-		skipped[pu.Unit] = pu.Skip
 		if pu.Wave > maxWave {
 			maxWave = pu.Wave
 		}
 	}
 	var mu sync.Mutex
 	for wave := 1; wave <= maxWave; wave++ {
-		versions := planned()
+		versions := pf.plannedVersions()
 		var todo []*PlanUnit
 		for _, pu := range pf.Units {
 			if pu.Wave == wave && pu.Action == "release" && !pu.Skip && pu.Status != "done" &&
@@ -439,7 +424,8 @@ func FillNotes(pf *PlanFile, opts NotesOptions) error {
 				defer wg.Done()
 				sem <- struct{}{}
 				defer func() { <-sem }()
-				reply, err := runNotesAgent(opts.Agent, pu, versions, skipped)
+				prompt, data := pf.unitPrompt(pu, versions)
+				reply, err := runNotesAgent(opts.Agent, pu, prompt, data)
 				mu.Lock()
 				defer mu.Unlock()
 				if err != nil {
@@ -464,7 +450,48 @@ func FillNotes(pf *PlanFile, opts NotesOptions) error {
 	return nil
 }
 
-func runNotesAgent(agent string, pu *PlanUnit, versions map[string]string, skipped map[string]bool) (string, error) {
+// minorAfterCommits is the commit count above which the notes prompt asks
+// for at least a minor bump.
+const minorAfterCommits = 10
+
+// plannedVersions maps each unit that is not skipped to the version its bump
+// or version gives, for units that have one.
+func (pf *PlanFile) plannedVersions() map[string]string {
+	out := map[string]string{}
+	for _, pu := range pf.Units {
+		if pu.Skip {
+			continue
+		}
+		v := pu.Version
+		if v == "" && pu.Bump != "" && pu.Current != "" {
+			v, _ = NextVersion(pu.Current, pu.Bump)
+		}
+		if v != "" {
+			out[pu.Unit] = v
+		}
+	}
+	return out
+}
+
+// countedCommits counts the commits that weigh on the bump: all but
+// dependency bumps and docs: and chore: commits.
+func countedCommits(commits []string) int {
+	n := 0
+	for _, c := range commits {
+		_, subject, _ := strings.Cut(c, " ")
+		if !strings.HasPrefix(subject, "deps: bump") && !strings.HasPrefix(subject, "docs:") && !strings.HasPrefix(subject, "chore:") {
+			n++
+		}
+	}
+	return n
+}
+
+// unitPrompt builds the notes prompt and its context JSON for one unit.
+func (pf *PlanFile) unitPrompt(pu *PlanUnit, versions map[string]string) (string, []byte) {
+	skipped := map[string]bool{}
+	for _, o := range pf.Units {
+		skipped[o.Unit] = o.Skip
+	}
 	waits := []string{}
 	for _, w := range pu.WaitsFor {
 		if !skipped[w] {
@@ -473,10 +500,90 @@ func runNotesAgent(agent string, pu *PlanUnit, versions map[string]string, skipp
 	}
 	ctx := map[string]any{
 		"unit": pu.Unit, "path": pu.Path, "current": pu.Current, "versioning": pu.Versioning,
-		"commits": pu.Commits, "changed_dirs": pu.Changed, "diffstat": pu.DiffStat,
+		"commits": pu.Commits, "counted_commits": countedCommits(pu.Commits), "changed_dirs": pu.Changed, "diffstat": pu.DiffStat,
 		"dependency_updates": pu.Updates, "waits_for": waits, "planned_versions": versions,
 	}
 	data, _ := json.MarshalIndent(ctx, "", "  ")
+	prompt := fmt.Sprintf(notesPrompt, pu.Unit, dashIfEmpty(pu.Current), dashIfEmpty(pu.Current), ExpandPath(pu.Path),
+		minorAfterCommits, "```json\n"+string(data)+"\n```")
+	return prompt, data
+}
+
+// NextForNotes returns the first release unit, in wave order, that is not
+// skipped or done and has no notes yet, or nil when every one has notes.
+// Wave order matters: a unit's prompt lists the versions earlier waves
+// planned.
+func (pf *PlanFile) NextForNotes() *PlanUnit {
+	var next *PlanUnit
+	for _, pu := range pf.Units {
+		if pu.Action == "release" && !pu.Skip && pu.Status != "done" && strings.TrimSpace(pu.Notes) == "" &&
+			(next == nil || pu.Wave < next.Wave) {
+			next = pu
+		}
+	}
+	return next
+}
+
+// NotesPrompt returns the prompt and context JSON that notes --agent would
+// send for the named unit, so an agent already running can write the notes
+// itself. The unit must be a release that is not skipped.
+func (pf *PlanFile) NotesPrompt(unit string) (string, []byte, error) {
+	pu, err := pf.notesUnit(unit)
+	if err != nil {
+		return "", nil, err
+	}
+	prompt, data := pf.unitPrompt(pu, pf.plannedVersions())
+	return prompt, data, nil
+}
+
+// SetNotes parses a reply in the format notes --agent reads (optional front
+// matter with bump: or version:, then the notes) into the named unit and
+// saves the plan file. Front matter replaces both bump and version; a reply
+// without it keeps them. It changes nothing when the unit is not a pending
+// release, the bump is not patch, minor or major, the version is not semver,
+// or the notes are empty.
+func (pf *PlanFile) SetNotes(unit, reply string) error {
+	pu, err := pf.notesUnit(unit)
+	if err != nil {
+		return err
+	}
+	if pu.Status == "done" {
+		return fmt.Errorf("%s is already released", unit)
+	}
+	next := *pu
+	if strings.HasPrefix(strings.TrimSpace(reply), "---") {
+		next.Bump, next.Version = "", ""
+	}
+	applyNotesReply(&next, reply, true)
+	switch next.Bump {
+	case "", "patch", "minor", "major":
+	default:
+		return fmt.Errorf("%s: bump %q is not patch, minor or major", unit, next.Bump)
+	}
+	if v := next.Version; v != "" && !semver.IsValid("v"+strings.TrimPrefix(v, "v")) {
+		return fmt.Errorf("%s: version %q is not semver", unit, v)
+	}
+	if strings.TrimSpace(next.Notes) == "" {
+		return fmt.Errorf("%s: the reply has no notes", unit)
+	}
+	*pu = next
+	return pf.Save("")
+}
+
+func (pf *PlanFile) notesUnit(unit string) (*PlanUnit, error) {
+	for _, pu := range pf.Units {
+		if pu.Unit != unit {
+			continue
+		}
+		if pu.Action != "release" || pu.Skip {
+			return nil, fmt.Errorf("%s is not a release in this plan (action %s, skip %v)", unit, pu.Action, pu.Skip)
+		}
+		return pu, nil
+	}
+	return nil, fmt.Errorf("no unit %q in %s", unit, pf.path)
+}
+
+func runNotesAgent(agent string, pu *PlanUnit, prompt string, data []byte) (string, error) {
 	tmp, err := os.CreateTemp("", "dagbump-context-*.json")
 	if err != nil {
 		return "", err
@@ -485,7 +592,6 @@ func runNotesAgent(agent string, pu *PlanUnit, versions map[string]string, skipp
 	tmp.Write(data)
 	tmp.Close()
 	dir := ExpandPath(pu.Path)
-	prompt := fmt.Sprintf(notesPrompt, pu.Unit, dashIfEmpty(pu.Current), dashIfEmpty(pu.Current), dir, "```json\n"+string(data)+"\n```")
 	cmd := exec.Command("sh", "-c", agent)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "DAGBUMP_CONTEXT="+tmp.Name(), "DAGBUMP_UNIT="+pu.Unit)
