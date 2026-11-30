@@ -52,7 +52,7 @@ Typical flow:
 	root.PersistentFlags().StringVar(&manifestPath, "manifest", dagbump.DefaultManifestPath(), "manifest file ($DAGBUMP_MANIFEST)")
 	root.PersistentFlags().BoolVar(&jsonOut, "json", false, "print JSON")
 	root.AddCommand(manifestCmd(), discoverCmd(), addCmd(), removeCmd(), linkCmd(), unlinkCmd(), initCmd(),
-		listCmd(), graphCmd(), planCmd(), notesCmd(), applyCmd(), contextCmd(), updateCmd(), releaseCmd())
+		listCmd(), statusCmd(), graphCmd(), planCmd(), notesCmd(), applyCmd(), contextCmd(), updateCmd(), releaseCmd())
 	if err := root.Execute(); err != nil {
 		os.Exit(1)
 	}
@@ -475,6 +475,42 @@ func dash(s string) string {
 		return "-"
 	}
 	return s
+}
+
+func statusCmd() *cobra.Command {
+	var markdown bool
+	c := &cobra.Command{
+		Use:   "status",
+		Short: "What needs attention: unreleased libraries, lagging deps, clone warnings",
+		Long: `Prints libraries with unreleased commits (most first), units whose deps lag
+the latest tags, each project's warnings (uncommitted changes, local replaces,
+off the default branch), and the waves "plan --changed" would release.
+
+--markdown prints the same report for a GitHub issue or comment, with the plan
+in a collapsed block. --json prints the data.`,
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			g, err := loadGraph()
+			if err != nil {
+				return err
+			}
+			s, err := g.Status()
+			if err != nil {
+				return err
+			}
+			switch {
+			case jsonOut:
+				return printJSON(s)
+			case markdown:
+				s.WriteMarkdown(os.Stdout)
+			default:
+				s.WriteText(os.Stdout)
+			}
+			return nil
+		},
+	}
+	c.Flags().BoolVar(&markdown, "markdown", false, "print GitHub markdown, for an issue or comment")
+	return c
 }
 
 func listCmd() *cobra.Command {
