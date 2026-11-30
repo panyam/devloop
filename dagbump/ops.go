@@ -14,6 +14,11 @@ import (
 	"golang.org/x/mod/semver"
 )
 
+// buildCheckCmd is the build check after a dependency update. -o discards the
+// binary: when ./... matches one main package, plain go build writes it into
+// the folder and fails if a directory already has that name.
+const buildCheckCmd = "go build -o " + os.DevNull + " ./..."
+
 // Preflight checks that p can be changed: a clean tree on the default
 // branch. With pull set it fetches and fast-forwards when the clone is behind.
 func Preflight(p *Project, pull bool) error {
@@ -237,7 +242,7 @@ func (g *Graph) Update(u *Unit, r *Runner, opts UpdateOptions) (string, error) {
 				}
 			} else {
 				for _, dir := range sortedKeys(touched) {
-					if err := r.Step(filepath.Join(p.Dir, dir), "go build ./..."); err != nil {
+					if err := r.Step(filepath.Join(p.Dir, dir), buildCheckCmd); err != nil {
 						return "", err
 					}
 				}
