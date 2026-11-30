@@ -1,5 +1,25 @@
 # Devloop Release Notes
 
+## [v0.2.0] - 2026-11-30
+
+This minor release closes the gaps the November 30 cascade hit in dagbump. It adds `dagbump status` for a weekly view of what needs releasing, and lets an agent that is already running write the release notes itself.
+
+### Added
+- `dagbump status` reports libraries with unreleased commits (most first), units lagging a dependency, each clone's warnings, and the waves `plan --changed` would release. `--markdown` prints it for a GitHub issue, and `--json` gives the data (PR 33, issue 32).
+- `dagbump plan --write --carry <old plan>` rewrites a plan after a repo moves. It keeps bump, version, notes, only and skip for units still at the same version, and warns about commits added since. Units the old plan skipped stay skipped, and their dependents no longer wait on them (PR 28, issue 27).
+- `dagbump notes --next`, `--prompt <unit>` and `--set <unit>` let an agent already driving the cascade take each unit's prompt and hand back its reply. `--agent` uses the same prompt (PR 31, issue 30).
+- The notes prompt carries `counted_commits`, which leaves out dependency bumps and `docs:`/`chore:` commits, and asks for at least a minor bump above 10 (PR 31).
+- `version_files` takes `file.json:dotted.key`, such as `docs/content/SiteMetadata.json:version`, and changes only that string in the file (PR 28).
+
+### Changed
+- `release` and `apply` wait after the push until the Go module proxy serves each tagged module, so a dependent's CI does not cache a 404 for hours. `--proxy-wait` sets the limit (default 10m, 0 skips). It reads your `GOPROXY` and skips modules matching `GOPRIVATE` or `GONOPROXY`. Releases through make targets wait too (PR 28, issues 27 and 29).
+- `notes` leaves skipped units out of `planned_versions` and `waits_for` (PR 28).
+
+### Fixed
+- With `strip_replaces`, the tagged commit no longer keeps a replace that the release's pin step or a `pre_tag` hook added, so `go install <module>@V` works (PR 35, issue 34).
+- The update build check runs `go build -o /dev/null ./...`, so it no longer writes a binary that can collide with a folder of the same name (PR 26).
+- `pnpm add` at a pnpm workspace root now passes `-w` (PR 26).
+
 ## [v0.1.5] - 2026-11-29
 
 This patch release fixes dagbump's build check in repos that commit a `go.work` file, and leaves zero pseudo-version requires alone at a release. It also moves devloop to gocurrent v0.1.4.
