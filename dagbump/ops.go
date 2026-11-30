@@ -728,6 +728,7 @@ func (g *Graph) releaseNative(u *Unit, r *Runner, rp *ReleasePlan, notes string,
 		tagged[m.Path] = m
 	}
 	touched := map[string]bool{}
+	added := map[*GoModule][]string{} // replaces step 2 adds, which step 4 must drop too
 	isMember := map[*GoModule]bool{}
 	for _, m := range u.Modules {
 		isMember[m] = true
@@ -753,6 +754,7 @@ func (g *Graph) releaseNative(u *Unit, r *Runner, rp *ReleasePlan, notes string,
 			edits = append(edits, "-require="+req+"@"+v)
 			if dir, has := m.LocalReplaces[req]; !has {
 				edits = append(edits, "-replace="+req+"="+relDir(m.Dir, dep.Dir))
+				added[m] = append(added[m], req)
 			} else if old := m.ReplaceVersions[req]; old != "" {
 				// replace M vOld => dir stops applying once M is pinned at v.
 				edits = append(edits, "-dropreplace="+req+"@"+old, "-replace="+req+"="+dir)
@@ -788,8 +790,25 @@ func (g *Graph) releaseNative(u *Unit, r *Runner, rp *ReleasePlan, notes string,
 	stripped := false
 	if c.StripReplaces {
 		for _, m := range rp.Modules {
+			olds := map[string]bool{}
+			for old := range m.LocalReplaces {
+				olds[old] = true
+			}
+			for _, old := range added[m] {
+				olds[old] = true
+			}
+			// A pre_tag hook can add a replace too, so read what is in the file now.
+			if !r.DryRun {
+				now, err := p.loadGoMod(modFile(m.Dir))
+				if err != nil {
+					return err
+				}
+				for old := range now.LocalReplaces {
+					olds[old] = true
+				}
+			}
 			var drops []string
-			for _, old := range sortedKeys(m.LocalReplaces) {
+			for _, old := range sortedKeys(olds) {
 				drops = append(drops, "-dropreplace="+old)
 			}
 			if len(drops) > 0 {
