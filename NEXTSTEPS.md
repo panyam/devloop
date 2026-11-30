@@ -5,12 +5,10 @@ Maintained by /checkpoint: one thread per branch, pruned when the branch merges.
 
 ## At a glance
 
-- No open threads. main is v0.1.5 plus 8 unreleased commits: dagbump PRs 26, 28, 31 and 33
-  (`--carry`, the Go proxy wait, JSON `version_files`, `notes --next/--prompt/--set`, `status`).
-  The next release ships them.
+- No open threads. main is at v0.2.0, which shipped dagbump `status`, `plan --carry`,
+  `notes --next/--prompt/--set`, the Go proxy wait and JSON `version_files`.
 - Open dagbump work: #25 (test dependency updates before tagging). CI move: #24.
-- This run: no threads to merge in. Other branches carry only the old-format file this one
-  replaced.
+- This run: released v0.2.0 with `/dagbump devloop`; dropped the unreleased-commits note.
 
 ## Across threads
 

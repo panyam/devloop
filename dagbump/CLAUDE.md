@@ -22,5 +22,8 @@ config change.
 
 - `apply` reloads the graph before each unit and refuses a unit whose repo moved since the plan.
   `plan --write --carry <old>` rewrites the plan and keeps notes and skips (issue 27).
+- With `strip_replaces`, release step 4 drops three sets of replaces: those read at load, those
+  step 2 adds, and, in a real run, whatever a re-read of each tagged go.mod finds (issue 34). A
+  new step that edits go.mod before tagging is covered by the re-read.
 - The notes prompt is built once in `unitPrompt`. `notes --agent` and `notes --next/--prompt`
   both use it, so a rule added there reaches both modes (issue 30).
