@@ -223,7 +223,7 @@ func (g *Graph) Update(u *Unit, r *Runner, opts UpdateOptions) (string, error) {
 					r.Note("added %s@%s to %s minimumReleaseAgeExclude", e.Module, v, CompactPath(f))
 				}
 			}
-			npmCmds = append(npmCmds, [2]string{e.FromDir, npmAddCmd(pkg.Manager, e.Module, strings.TrimSpace(d.Spec), d.Section, v)})
+			npmCmds = append(npmCmds, [2]string{e.FromDir, npmAddCmd(pkg.Manager, e.Module, strings.TrimSpace(d.Spec), d.Section, v, isPnpmWorkspaceRoot(filepath.Join(p.Dir, e.FromDir)))})
 		}
 	}
 
