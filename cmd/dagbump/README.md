@@ -215,6 +215,7 @@ module of the unit that requires it. The unit's other modules keep their version
 | `link <dependent> <dependency>` / `unlink` | Add or drop a manual edge |
 | `list [--pretty] [--html f] [--svg f] [--open]` | Version, unreleased commits, lagging deps and warnings per project. `--pretty` draws a boxed table and wraps the notes inside their cell. `--html` writes a self-contained page with the DAG in waves and a sortable table. Hover a unit to trace its deps, click it for its commits and lagging deps. `--svg` writes the graph alone |
 | `graph [--dot]` | The whole DAG in release waves |
+| `status [--markdown]` | What needs attention: libraries with unreleased commits, units lagging a dependency, clone warnings, and what `plan --changed` would release. `--markdown` prints it for a GitHub issue |
 | `plan <seeds> \| --changed [--exclude x] [--write] [--carry old]` | The seeds plus everything downstream, in waves, with an action each. A project name seeds all its units. `--write` saves `dagbump.plan` |
 | `notes [plan] --agent cmd` | Fill bump and notes in the plan file through an agent |
 | `apply [plan] [--dry-run \| --yes] [--proxy-wait 10m]` | Check the plan file, then run it wave by wave |
