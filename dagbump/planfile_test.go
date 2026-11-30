@@ -142,8 +142,11 @@ importers:
 	if v := l.Locked(dir, "tlex", "^1.1.0"); v != "1.1.0" {
 		t.Errorf("root tlex = %q", v)
 	}
-	if got := npmAddCmd("pnpm", "@panyam/tsappkit", "^0.7.3", "devDependencies", "0.7.7"); got != "pnpm add '@panyam/tsappkit@^0.7.7' -D" {
+	if got := npmAddCmd("pnpm", "@panyam/tsappkit", "^0.7.3", "devDependencies", "0.7.7", false); got != "pnpm add '@panyam/tsappkit@^0.7.7' -D" {
 		t.Errorf("pnpm add = %q", got)
+	}
+	if got := npmAddCmd("pnpm", "tlex", "^1.1.0", "dependencies", "1.2.2", true); got != "pnpm add 'tlex@^1.2.2' -w" {
+		t.Errorf("pnpm add at workspace root = %q", got)
 	}
 
 	ws := filepath.Join(dir, "pnpm-workspace.yaml")

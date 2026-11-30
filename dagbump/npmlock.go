@@ -209,7 +209,9 @@ func (l *npmLock) Locked(pkgDir, name, spec string) string {
 
 // npmAddCmd is the command that moves a dependency to version v (no "v"
 // prefix) in the package's folder, keeping its dependency section.
-func npmAddCmd(manager, name, spec, section, v string) string {
+// wsRoot says the folder holds pnpm-workspace.yaml: pnpm then refuses an
+// add without -w (ERR_PNPM_ADDING_TO_ROOT).
+func npmAddCmd(manager, name, spec, section, v string, wsRoot bool) string {
 	if spec == "*" || spec == "" || spec == "latest" {
 		if manager == "yarn" {
 			return "yarn upgrade " + shellQuote(name)
@@ -219,7 +221,11 @@ func npmAddCmd(manager, name, spec, section, v string) string {
 	target := shellQuote(name + "@^" + v)
 	switch manager {
 	case "pnpm":
-		return "pnpm add " + target + map[string]string{"devDependencies": " -D", "peerDependencies": " --save-peer"}[section]
+		cmd := "pnpm add " + target + map[string]string{"devDependencies": " -D", "peerDependencies": " --save-peer"}[section]
+		if wsRoot {
+			cmd += " -w"
+		}
+		return cmd
 	case "yarn":
 		return "yarn add " + target + map[string]string{"devDependencies": " -D", "peerDependencies": " -P"}[section]
 	}
@@ -261,4 +267,10 @@ func allowFreshVersion(lockDir, name, v string) (string, error) {
 		text = text[:loc[1]] + "\n" + indent + "'" + name + "@" + v + "'" + text[loc[1]:]
 	}
 	return file, os.WriteFile(file, []byte(text), 0o644)
+}
+
+// isPnpmWorkspaceRoot reports whether dir holds a pnpm-workspace.yaml.
+func isPnpmWorkspaceRoot(dir string) bool {
+	_, err := os.Stat(filepath.Join(dir, "pnpm-workspace.yaml"))
+	return err == nil
 }
