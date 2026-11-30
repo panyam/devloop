@@ -662,7 +662,43 @@ func (g *Graph) releaseNative(u *Unit, r *Runner, rp *ReleasePlan, notes string,
 			files = []string{"VERSION"}
 		}
 	}
+	jsonFiles := map[string][]byte{}
+	var plain []string
 	for _, f := range files {
+		file, key, ok := strings.Cut(f, ":")
+		if !ok {
+			plain = append(plain, f)
+			continue
+		}
+		data, ok := jsonFiles[file]
+		if !ok {
+			var err error
+			if data, err = os.ReadFile(filepath.Join(p.Dir, file)); err != nil {
+				return fmt.Errorf("version_files %s: %w", f, err)
+			}
+		}
+		old, err := readJSONString(data, key)
+		if err != nil {
+			return fmt.Errorf("version_files %s: %w", file, err)
+		}
+		val := strings.TrimPrefix(v, "v")
+		if strings.HasPrefix(old, "v") {
+			val = v
+		}
+		if data, err = setJSONString(data, key, val); err != nil {
+			return fmt.Errorf("version_files %s: %w", file, err)
+		}
+		jsonFiles[file] = data
+		r.Note("set %s %s to %s", file, key, val)
+	}
+	if !r.DryRun {
+		for _, file := range sortedKeys(jsonFiles) {
+			if err := os.WriteFile(filepath.Join(p.Dir, file), jsonFiles[file], 0o644); err != nil {
+				return err
+			}
+		}
+	}
+	for _, f := range plain {
 		val := v
 		if data, err := os.ReadFile(filepath.Join(p.Dir, f)); err == nil && !strings.HasPrefix(strings.TrimSpace(string(data)), "v") {
 			val = strings.TrimPrefix(v, "v")

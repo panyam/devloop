@@ -50,6 +50,7 @@ type UnitConfig struct {
 	// Default for the main unit: every non-private package.json; [] for none.
 	Npm PathList `yaml:"npm,omitempty"`
 	// VersionFiles hold the bare version string. Default: VERSION if tracked.
+	// file.json:dotted.key sets that string inside a JSON file instead.
 	VersionFiles []string `yaml:"version_files,omitempty"`
 	// StripReplaces drops in-repo replace directives from the tagged
 	// modules in the tagged commit, and restores them in the next commit,
