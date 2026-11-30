@@ -156,7 +156,16 @@ settings:
     frontend: "green"
 ```
 
-## 7. Progress & Next Steps
+## 7. dagbump
+
+`cmd/dagbump` and `dagbump/` ship a second tool in this repo: dagbump releases a set of
+dependent repos in dependency order. It reads a manifest of clones, builds the Go and npm
+dependency graph, and runs releases through a `dagbump.plan` file. The flow goes from `plan
+--write`, through bump and notes filled by an agent (`notes --agent`, or `notes --next/--set`
+from an agent already running), to `apply`. `dagbump status` reports what is unreleased,
+lagging or dirty across the manifest. User docs are in `cmd/dagbump/README.md`.
+
+## 8. Progress & Next Steps
 
 **Current Status (as of 2025-08-01):**
 - ✅ All core functionalities fully implemented and tested

@@ -1,0 +1,26 @@
+# dagbump
+
+The library is here; the CLI is `cmd/dagbump`. User docs (plan file, config fields, release
+steps, `notes`, `status`) are in `cmd/dagbump/README.md`. Update that README with any flag or
+config change.
+
+## Tests
+
+- Tests build git repos in `t.TempDir()` with the helpers in `dagbump_test.go` (`repo`,
+  `commitFile`, `manifestFor`) and `planfile_test.go` (`applyFixture`, `writePlan`).
+- Call `manifestFor` before pointing a fixture's `origin` at a bare remote. Discovery keeps a
+  repo only when its remote's owner is `acme`, so a later `manifestFor` finds nothing.
+- `commitFile`'s message is also the file content and the commit subject.
+- Untracked files don't make a clone dirty (`git status --untracked-files=no`). Modify a tracked
+  file to get the "has uncommitted changes" warning.
+- Release and apply tests run with `ProxyWait` 0 and never reach proxy.golang.org. A test of
+  the proxy wait uses `fakeProxy` in `goproxy_test.go`, which sets `GOPROXY` and shortens
+  `proxyPollInterval`.
+- The package takes about 25s, because every fixture runs real git and go commands.
+
+## Behaviour worth knowing
+
+- `apply` reloads the graph before each unit and refuses a unit whose repo moved since the plan.
+  `plan --write --carry <old>` rewrites the plan and keeps notes and skips (issue 27).
+- The notes prompt is built once in `unitPrompt`. `notes --agent` and `notes --next/--prompt`
+  both use it, so a rule added there reaches both modes (issue 30).
