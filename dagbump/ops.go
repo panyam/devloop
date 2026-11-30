@@ -430,6 +430,9 @@ type ReleaseOptions struct {
 	NoPush       bool
 	AllowLagging bool
 	Force        bool
+	// ProxyWait is how long to wait, after the push, for the Go module
+	// proxy to serve each tagged module. Zero skips the wait.
+	ProxyWait time.Duration
 }
 
 // ReleasePlan is what Release will tag.
@@ -662,7 +665,43 @@ func (g *Graph) releaseNative(u *Unit, r *Runner, rp *ReleasePlan, notes string,
 			files = []string{"VERSION"}
 		}
 	}
+	jsonFiles := map[string][]byte{}
+	var plain []string
 	for _, f := range files {
+		file, key, ok := strings.Cut(f, ":")
+		if !ok {
+			plain = append(plain, f)
+			continue
+		}
+		data, ok := jsonFiles[file]
+		if !ok {
+			var err error
+			if data, err = os.ReadFile(filepath.Join(p.Dir, file)); err != nil {
+				return fmt.Errorf("version_files %s: %w", f, err)
+			}
+		}
+		old, err := readJSONString(data, key)
+		if err != nil {
+			return fmt.Errorf("version_files %s: %w", file, err)
+		}
+		val := strings.TrimPrefix(v, "v")
+		if strings.HasPrefix(old, "v") {
+			val = v
+		}
+		if data, err = setJSONString(data, key, val); err != nil {
+			return fmt.Errorf("version_files %s: %w", file, err)
+		}
+		jsonFiles[file] = data
+		r.Note("set %s %s to %s", file, key, val)
+	}
+	if !r.DryRun {
+		for _, file := range sortedKeys(jsonFiles) {
+			if err := os.WriteFile(filepath.Join(p.Dir, file), jsonFiles[file], 0o644); err != nil {
+				return err
+			}
+		}
+	}
+	for _, f := range plain {
 		val := v
 		if data, err := os.ReadFile(filepath.Join(p.Dir, f)); err == nil && !strings.HasPrefix(strings.TrimSpace(string(data)), "v") {
 			val = strings.TrimPrefix(v, "v")
@@ -818,6 +857,13 @@ func (g *Graph) releaseNative(u *Unit, r *Runner, rp *ReleasePlan, notes string,
 		if err := ghRelease(p, r, rp.Tags[0], v, notes); err != nil {
 			return err
 		}
+	}
+	var mods []string
+	for _, m := range rp.Modules {
+		mods = append(mods, m.Path+"@"+v)
+	}
+	if err := waitProxy(mods, r, opts.ProxyWait); err != nil {
+		return err
 	}
 	for _, h := range c.Hooks.PostRelease {
 		if err := r.Step(p.Dir, h); err != nil {
@@ -980,7 +1026,17 @@ func (g *Graph) releaseMake(u *Unit, r *Runner, v, notes string, opts ReleaseOpt
 	if err := r.Step(p.Dir, fmt.Sprintf(`subs=$(git tag -l '*/%s'); [ -z "$subs" ] || git push origin $subs`, v)); err != nil {
 		return nil, err
 	}
-	return rp, ghRelease(p, r, v, v, notes)
+	if err := ghRelease(p, r, v, v, notes); err != nil {
+		return nil, err
+	}
+	// The make targets choose which modules to tag; wait for the ones they did.
+	var mods []string
+	for _, m := range p.Modules {
+		if _, err := git(p.Dir, "rev-parse", "-q", "--verify", "refs/tags/"+TagName(m.TagPrefix, v)); err == nil {
+			mods = append(mods, m.Path+"@"+v)
+		}
+	}
+	return rp, waitProxy(mods, r, opts.ProxyWait)
 }
 
 // InferConfig proposes a .dagbump.yaml from the repo's tags and files. The

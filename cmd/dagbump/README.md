@@ -35,6 +35,19 @@ describe the wrong change set. Before each unit it reloads the graph, so each un
 pushed by the units before it. After each unit it writes `status`, `released`, `tags` and
 `error` back into the file. A rerun skips the units marked done.
 
+When a repo moves mid-cascade, write a fresh plan and keep the work in the old one:
+
+```
+mv dagbump.plan old.plan
+dagbump plan mcpkit --write --carry old.plan
+```
+
+`--carry` copies `bump`, `version`, `notes`, `only` and `skip` for each unit still at the same
+version whose commits include every commit the old plan saw. Commits added since become a
+warning on the unit, so you can extend its notes. A unit released or rebased since carries
+nothing. A unit the old plan skipped stays skipped and counts as at its current tag: its
+dependents don't wait on it, and `notes` leaves it out of `planned_versions`.
+
 Notes go into the repo as well. dagbump adds an entry at the top of `CHANGELOG.md` when the repo
 has one. It writes `docs/releases/<V>.md` when the repo has a `docs/releases` folder. Both land
 in the `release: V` commit. The notes also become the marker tag's annotation and the GitHub
@@ -102,7 +115,9 @@ master, then a clean tree, then the newest commit. Existing entries keep their p
 Each repo can carry a `.dagbump.yaml` at its root. It says which Go modules and npm packages
 share a version, and how a release runs. With the file present, `dagbump release` runs every
 step itself, and the repo's `make tag`, `tag-push` and `bump-root` targets are no longer needed.
-Without the file, dagbump falls back to those make targets.
+Without the file, dagbump falls back to those make targets. After the push it still waits for
+the Go proxy to serve each module the targets tagged (step 9 below). Version files other than
+`VERSION` are up to `make bump-root`, since `version_files` lives in the file.
 
 `dagbump init <project>` proposes the file from the repo's tags. It puts the modules tagged at
 the latest release, every public package.json, and `VERSION` into one lockstep unit. Review the
@@ -148,7 +163,7 @@ units:
 | `follow` | Untagged go.mod folders (examples, docs) that belong to the unit. Default for the main unit: every module nobody claims |
 | `pin_followers` | Which pins a follower moves at a release: `root` (default), `all` or `none`. Requires at `v0.0.0` or the zero pseudo-version never move |
 | `npm` | package.json folders that get the unit's version. Default for the main unit: every public package.json |
-| `version_files` | Files that hold the bare version. Default: `VERSION` if tracked. A file that had no `v` keeps none |
+| `version_files` | Files that hold the bare version. Default: `VERSION` if tracked. A file that had no `v` keeps none. `file.json:dotted.key` sets one string inside a JSON file, such as `docs/content/SiteMetadata.json:version` |
 | `versioning` | `lockstep` (default) tags every module each release. `changed` tags the modules changed since their own last tag, plus the unit's modules that require them |
 | `strip_replaces` | Tag a commit without in-repo replaces, then restore them, so `go install pkg@vX` works |
 | `publish.npm` | `direct` (dagbump runs npm publish), `ci` (a workflow publishes on the tag) or `none`. Default: `ci` when a workflow mentions npm publish |
@@ -183,9 +198,9 @@ module of the unit that requires it. The unit's other modules keep their version
 | `link <dependent> <dependency>` / `unlink` | Add or drop a manual edge |
 | `list [--pretty] [--html f] [--svg f] [--open]` | Version, unreleased commits, lagging deps and warnings per project. `--pretty` draws a boxed table and wraps the notes inside their cell. `--html` writes a self-contained page with the DAG in waves and a sortable table. Hover a unit to trace its deps, click it for its commits and lagging deps. `--svg` writes the graph alone |
 | `graph [--dot]` | The whole DAG in release waves |
-| `plan <seeds> \| --changed [--exclude x] [--write]` | The seeds plus everything downstream, in waves, with an action each. A project name seeds all its units. `--write` saves `dagbump.plan` |
+| `plan <seeds> \| --changed [--exclude x] [--write] [--carry old]` | The seeds plus everything downstream, in waves, with an action each. A project name seeds all its units. `--write` saves `dagbump.plan` |
 | `notes [plan] --agent cmd` | Fill bump and notes in the plan file through an agent |
-| `apply [plan] [--dry-run \| --yes]` | Check the plan file, then run it wave by wave |
+| `apply [plan] [--dry-run \| --yes] [--proxy-wait 10m]` | Check the plan file, then run it wave by wave |
 | `context <name>` | Commits, merges, diffstat and pending updates since the last tag, for writing notes |
 | `update [name] [--push] [--wait 10m]` | Move deps on other units to their latest tags, tidy, build, commit. Waits for CI-published versions to appear |
 | `release [name] --version vX \| --bump b [--notes f] [--only dirs]` | Tag, push, publish |
@@ -228,8 +243,12 @@ dependency lags, or when nothing is unreleased. With a `.dagbump.yaml` it runs t
 6. Restore the replaces in a new commit, then run the `post_tag` hooks.
 7. Push the branch, then the marker tag alone, then the rest in one push. GitHub raises no push
    event for a push carrying many tags, so the marker tag goes first on its own.
-8. Run `npm publish` when `publish.npm` is direct, then `gh release create`, then the
-   `post_release` hooks.
+8. Run `npm publish` when `publish.npm` is direct, then `gh release create`.
+9. Wait, up to `--proxy-wait` (default 10m, 0 skips), until the Go module proxy serves each
+   tagged module's `@v/V.info`. Then run the `post_release` hooks. A dependent's CI that asks
+   the proxy for a tag before the proxy has seen it gets a 404. The proxy can cache that 404
+   for hours. The wait reads your own `GOPROXY` and skips modules matching `GOPRIVATE` or
+   `GONOPROXY`, and it skips the check when the first proxy entry is `direct` or `off`.
 
 `update` and `release` set GOPRIVATE to the projects' module paths. `go mod tidy` then
 resolves a tag pushed a moment ago, without waiting for proxy.golang.org. npm specs that start

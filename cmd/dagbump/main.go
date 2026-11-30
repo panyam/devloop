@@ -639,12 +639,13 @@ type planNodeView struct {
 	Updates    []edgeView       `json:"updates"`
 	Unreleased []dagbump.Commit `json:"unreleased"`
 	Warnings   []string         `json:"warnings"`
+	Held       bool             `json:"held,omitempty"`
 }
 
 func planCmd() *cobra.Command {
 	var changed, write bool
 	var exclude []string
-	var out string
+	var out, carry string
 	c := &cobra.Command{
 		Use:   "plan [projects or units...]",
 		Short: "Which units need a release, and in what order",
@@ -656,7 +657,12 @@ release to see what is left.
 
 --write saves the plan to dagbump.plan (or --out): each unit's commits, changed
 folders and dependency updates, with empty bump and notes fields to fill in.
-dagbump apply then runs it.`,
+dagbump apply then runs it.
+
+--carry <old plan> keeps bump, version, notes, only and skip from an earlier
+plan for each unit still at the same version whose commits include all the
+old plan saw. New commits become a warning on the unit. Units the old plan
+skipped stay skipped, and their dependents do not wait on them.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			g, err := loadGraph()
 			if err != nil {
@@ -676,15 +682,29 @@ dagbump apply then runs it.`,
 			if len(opts.Seeds) == 0 && !changed {
 				return fmt.Errorf("name the projects to start from, or pass --changed")
 			}
+			var old *dagbump.PlanFile
+			if carry != "" {
+				if old, err = dagbump.LoadPlanFile(dagbump.PlanPath(carry)); err != nil {
+					return err
+				}
+				opts.Hold = old.Held(g)
+			}
 			plan, err := g.Plan(opts)
 			if err != nil {
 				return err
 			}
-			if write {
-				pf, err := g.NewPlanFile(plan, args, changed)
-				if err != nil {
+			var pf *dagbump.PlanFile
+			if write || old != nil {
+				if pf, err = g.NewPlanFile(plan, args, changed); err != nil {
 					return err
 				}
+			}
+			if old != nil {
+				for _, msg := range pf.CarryFrom(old, old.Path()) {
+					fmt.Println("carry " + msg)
+				}
+			}
+			if write {
 				path := dagbump.PlanPath(out)
 				if err := pf.Save(path); err != nil {
 					return err
@@ -705,7 +725,7 @@ dagbump apply then runs it.`,
 				u := n.Unit
 				v := planNodeView{Wave: n.Wave, Unit: u.Name, Project: u.Project.Name, Path: dagbump.CompactPath(u.Project.Dir),
 					Kind: u.Kind(), Versioning: "lockstep", Config: u.Project.HasConfig, Seed: n.Seed, Action: n.Action,
-					Version: u.Version, Reasons: n.Reasons, Unreleased: u.Unreleased, Warnings: u.Project.Warnings}
+					Version: u.Version, Reasons: n.Reasons, Unreleased: u.Unreleased, Warnings: u.Project.Warnings, Held: n.Held}
 				if !u.Lockstep() {
 					v.Versioning = "changed"
 				}
@@ -727,6 +747,9 @@ dagbump apply then runs it.`,
 				if v.Seed {
 					seed = " (seed)"
 				}
+				if v.Held {
+					seed += " (held)"
+				}
 				fmt.Printf("  %-8s %s %s%s\n", v.Action, v.Unit, dash(v.Version), seed)
 				for _, r := range v.Reasons {
 					fmt.Printf("      - %s\n", r)
@@ -743,6 +766,7 @@ dagbump apply then runs it.`,
 	c.Flags().StringSliceVar(&exclude, "exclude", nil, "leave these projects or units (and what only they pull in) out")
 	c.Flags().BoolVar(&write, "write", false, "save the plan file for notes and apply")
 	c.Flags().StringVar(&out, "out", "", "plan file path (default ./dagbump.plan)")
+	c.Flags().StringVar(&carry, "carry", "", "keep bump, notes and skip from this earlier plan file where its units have not moved on")
 	return c
 }
 
@@ -781,7 +805,7 @@ Plan mode lets the agent read the repo and run git show, and stops it editing.`,
 
 func applyCmd() *cobra.Command {
 	var dryRun, yes, allowEmpty bool
-	var wait time.Duration
+	var wait, proxyWait time.Duration
 	c := &cobra.Command{
 		Use:   "apply [plan file]",
 		Short: "Run a plan file: updates and releases, wave by wave",
@@ -821,13 +845,14 @@ Without --dry-run or --yes it only checks the plan and prints the releases.`,
 			if err != nil {
 				return err
 			}
-			return dagbump.Apply(m, pf, dagbump.ApplyOptions{DryRun: dryRun, Wait: wait, Out: os.Stdout})
+			return dagbump.Apply(m, pf, dagbump.ApplyOptions{DryRun: dryRun, Wait: wait, ProxyWait: proxyWait, Out: os.Stdout})
 		},
 	}
 	c.Flags().BoolVar(&dryRun, "dry-run", false, "print every step, change nothing")
 	c.Flags().BoolVar(&yes, "yes", false, "run it: tags, pushes and publishes")
 	c.Flags().BoolVar(&allowEmpty, "allow-empty-notes", false, "release units whose notes are empty")
 	c.Flags().DurationVar(&wait, "wait", 10*time.Minute, "how long update waits for new versions to resolve")
+	c.Flags().DurationVar(&proxyWait, "proxy-wait", 10*time.Minute, "how long a release waits for the Go proxy to serve its new tags (0 skips)")
 	return c
 }
 
@@ -985,13 +1010,16 @@ With a .dagbump.yaml, dagbump runs the steps:
   5. tag: the marker tag (root, carries the notes), then <dir>/V per module
   6. restore the replaces; post_tag hooks
   7. push the branch, the marker tag alone, then the rest
-  8. npm publish (publish.npm: direct), gh release, post_release hooks
+  8. npm publish (publish.npm: direct), gh release
+  9. wait for the Go proxy to serve each tagged module (--proxy-wait), so a
+     dependent's CI does not cache a 404; post_release hooks
 
 lockstep units tag every module; changed units (or --only) tag the modules
 changed since their own last tag, plus the unit's modules that require them.
 
 Without a .dagbump.yaml it drives make bump-root / bump-siblings / tag when
-the Makefile has them, else plain git tag.`,
+the Makefile has them, else plain git tag. Either way it waits for the Go
+proxy after the push.`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			g, u, err := prepare(optArg(args), dryRun)
@@ -1019,5 +1047,6 @@ the Makefile has them, else plain git tag.`,
 	c.Flags().BoolVar(&opts.NoPush, "no-push", false, "stop after tagging locally")
 	c.Flags().BoolVar(&opts.AllowLagging, "allow-lagging", false, "release even if deps lag their latest tags")
 	c.Flags().BoolVar(&opts.Force, "force", false, "release even with no unreleased commits")
+	c.Flags().DurationVar(&opts.ProxyWait, "proxy-wait", 10*time.Minute, "how long to wait for the Go proxy to serve the new tags (0 skips)")
 	return c
 }
