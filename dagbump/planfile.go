@@ -77,6 +77,8 @@ const planHeader = `# dagbump plan: written by "dagbump plan --write", run by "d
 #   skip: true         leave the unit out of this run
 # Leave the other fields alone. apply refuses a unit whose repo has new
 # commits since "head", since its notes would describe the wrong change set.
+# "dagbump plan --write --carry <old plan>" rewrites the plan and keeps the
+# filled fields of units that have not moved on.
 # "dagbump notes --agent '<cmd>'" can fill bump and notes by running an agent per unit.
 
 `
@@ -87,7 +89,7 @@ func (g *Graph) NewPlanFile(plan *Plan, seeds []string, changed bool) (*PlanFile
 		Seeds: seeds, Changed: changed}
 	inPlan := map[*Unit]bool{}
 	for _, n := range plan.Nodes {
-		inPlan[n.Unit] = true
+		inPlan[n.Unit] = !n.Held
 	}
 	for _, n := range plan.Nodes {
 		u, p := n.Unit, n.Unit.Project
@@ -126,6 +128,7 @@ func (g *Graph) NewPlanFile(plan *Plan, seeds []string, changed bool) (*PlanFile
 		if n.Action == "none" {
 			pu.Status = "done"
 		}
+		pu.Skip = n.Held
 		pf.Units = append(pf.Units, pu)
 	}
 	return pf, nil
@@ -289,14 +292,14 @@ func applyUnit(m *Manifest, pu *PlanUnit, opts ApplyOptions, save func() error) 
 		return err
 	}
 	if head != pu.Head {
-		return fmt.Errorf("%s moved from %s to %s since the plan; rerun dagbump plan --write and redo its notes", p.Name, pu.Head, head)
+		return fmt.Errorf("%s moved from %s to %s since the plan; rerun dagbump plan --write --carry <this plan> and check its notes", p.Name, pu.Head, head)
 	}
 	if !opts.DryRun {
 		if _, err := git(p.Dir, "fetch", "--tags", "--quiet", "origin"); err != nil {
 			return err
 		}
 		if n, err := git(p.Dir, "rev-list", "--count", "HEAD..origin/"+p.DefaultBranch); err == nil && n != "0" {
-			return fmt.Errorf("origin/%s of %s has %s commit(s) the plan has not seen; pull, rerun dagbump plan --write and redo its notes", p.DefaultBranch, p.Name, n)
+			return fmt.Errorf("origin/%s of %s has %s commit(s) the plan has not seen; pull, rerun dagbump plan --write --carry <this plan> and check its notes", p.DefaultBranch, p.Name, n)
 		}
 	}
 	g.FetchTags(u)
@@ -396,6 +399,9 @@ func FillNotes(pf *PlanFile, opts NotesOptions) error {
 	planned := func() map[string]string {
 		out := map[string]string{}
 		for _, pu := range pf.Units {
+			if pu.Skip {
+				continue
+			}
 			v := pu.Version
 			if v == "" && pu.Bump != "" && pu.Current != "" {
 				v, _ = NextVersion(pu.Current, pu.Bump)
@@ -407,7 +413,9 @@ func FillNotes(pf *PlanFile, opts NotesOptions) error {
 		return out
 	}
 	maxWave := 0
+	skipped := map[string]bool{}
 	for _, pu := range pf.Units {
+		skipped[pu.Unit] = pu.Skip
 		if pu.Wave > maxWave {
 			maxWave = pu.Wave
 		}
@@ -431,7 +439,7 @@ func FillNotes(pf *PlanFile, opts NotesOptions) error {
 				defer wg.Done()
 				sem <- struct{}{}
 				defer func() { <-sem }()
-				reply, err := runNotesAgent(opts.Agent, pu, versions)
+				reply, err := runNotesAgent(opts.Agent, pu, versions, skipped)
 				mu.Lock()
 				defer mu.Unlock()
 				if err != nil {
@@ -456,11 +464,17 @@ func FillNotes(pf *PlanFile, opts NotesOptions) error {
 	return nil
 }
 
-func runNotesAgent(agent string, pu *PlanUnit, versions map[string]string) (string, error) {
+func runNotesAgent(agent string, pu *PlanUnit, versions map[string]string, skipped map[string]bool) (string, error) {
+	waits := []string{}
+	for _, w := range pu.WaitsFor {
+		if !skipped[w] {
+			waits = append(waits, w)
+		}
+	}
 	ctx := map[string]any{
 		"unit": pu.Unit, "path": pu.Path, "current": pu.Current, "versioning": pu.Versioning,
 		"commits": pu.Commits, "changed_dirs": pu.Changed, "diffstat": pu.DiffStat,
-		"dependency_updates": pu.Updates, "waits_for": pu.WaitsFor, "planned_versions": versions,
+		"dependency_updates": pu.Updates, "waits_for": waits, "planned_versions": versions,
 	}
 	data, _ := json.MarshalIndent(ctx, "", "  ")
 	tmp, err := os.CreateTemp("", "dagbump-context-*.json")
@@ -518,4 +532,81 @@ func PlanPath(arg string) string {
 		return filepath.Join(arg, DefaultPlanFile)
 	}
 	return arg
+}
+
+// Held lists the units this plan skipped that are still at the version it
+// planned from. Pass them as PlanOptions.Hold when rewriting the plan, so a
+// skip made once holds in every later plan.
+func (pf *PlanFile) Held(g *Graph) map[string]bool {
+	held := map[string]bool{}
+	for _, pu := range pf.Units {
+		if u, ok := g.byName[pu.Unit]; ok && pu.Skip && u.Version == pu.Current {
+			held[pu.Unit] = true
+		}
+	}
+	return held
+}
+
+// CarryFrom copies bump, version, notes, only and skip from old into the
+// units of pf whose current version is unchanged and whose commits include
+// every commit old saw. New commits since old become a warning on the unit,
+// since the carried notes do not describe them. A unit whose commits old saw
+// are gone (released, rebased) carries nothing. It returns one line per unit
+// that had something to carry.
+func (pf *PlanFile) CarryFrom(old *PlanFile, oldPath string) []string {
+	prev := map[string]*PlanUnit{}
+	for _, o := range old.Units {
+		prev[o.Unit] = o
+	}
+	var msgs []string
+	for _, pu := range pf.Units {
+		o := prev[pu.Unit]
+		if o == nil || o.Bump == "" && o.Version == "" && o.Notes == "" && len(o.Only) == 0 && !o.Skip {
+			continue
+		}
+		if o.Current != pu.Current {
+			msgs = append(msgs, fmt.Sprintf("%s: not carried: current version is %s, the old plan had %s", pu.Unit, dashIfEmpty(pu.Current), dashIfEmpty(o.Current)))
+			continue
+		}
+		have := map[string]bool{}
+		for _, c := range pu.Commits {
+			have[commitHash(c)] = true
+		}
+		var gone []string
+		for _, c := range o.Commits {
+			if !have[commitHash(c)] {
+				gone = append(gone, commitHash(c))
+			}
+		}
+		if len(gone) > 0 {
+			msg := fmt.Sprintf("%s: not carried: %s no longer unreleased", pu.Unit, strings.Join(gone, ", "))
+			msgs = append(msgs, msg)
+			pu.Warnings = append(pu.Warnings, "notes from "+oldPath+" not carried: "+strings.Join(gone, ", ")+" no longer unreleased")
+			continue
+		}
+		pu.Bump, pu.Version, pu.Notes, pu.Only, pu.Skip = o.Bump, o.Version, o.Notes, o.Only, o.Skip
+		seen := map[string]bool{}
+		for _, c := range o.Commits {
+			seen[commitHash(c)] = true
+		}
+		var added []string
+		for _, c := range pu.Commits {
+			if !seen[commitHash(c)] {
+				added = append(added, c)
+			}
+		}
+		if len(added) == 0 {
+			msgs = append(msgs, pu.Unit+": carried")
+			continue
+		}
+		w := fmt.Sprintf("notes carried from %s; %d new commit(s) they do not cover: %s", oldPath, len(added), strings.Join(added, "; "))
+		pu.Warnings = append(pu.Warnings, w)
+		msgs = append(msgs, fmt.Sprintf("%s: carried; %d new commit(s): %s", pu.Unit, len(added), strings.Join(added, "; ")))
+	}
+	return msgs
+}
+
+func commitHash(line string) string {
+	h, _, _ := strings.Cut(line, " ")
+	return h
 }

@@ -35,6 +35,19 @@ describe the wrong change set. Before each unit it reloads the graph, so each un
 pushed by the units before it. After each unit it writes `status`, `released`, `tags` and
 `error` back into the file. A rerun skips the units marked done.
 
+When a repo moves mid-cascade, write a fresh plan and keep the work in the old one:
+
+```
+mv dagbump.plan old.plan
+dagbump plan mcpkit --write --carry old.plan
+```
+
+`--carry` copies `bump`, `version`, `notes`, `only` and `skip` for each unit still at the same
+version whose commits include every commit the old plan saw. Commits added since become a
+warning on the unit, so you can extend its notes. A unit released or rebased since carries
+nothing. A unit the old plan skipped stays skipped and counts as at its current tag: its
+dependents don't wait on it, and `notes` leaves it out of `planned_versions`.
+
 Notes go into the repo as well. dagbump adds an entry at the top of `CHANGELOG.md` when the repo
 has one. It writes `docs/releases/<V>.md` when the repo has a `docs/releases` folder. Both land
 in the `release: V` commit. The notes also become the marker tag's annotation and the GitHub
@@ -183,7 +196,7 @@ module of the unit that requires it. The unit's other modules keep their version
 | `link <dependent> <dependency>` / `unlink` | Add or drop a manual edge |
 | `list [--pretty] [--html f] [--svg f] [--open]` | Version, unreleased commits, lagging deps and warnings per project. `--pretty` draws a boxed table and wraps the notes inside their cell. `--html` writes a self-contained page with the DAG in waves and a sortable table. Hover a unit to trace its deps, click it for its commits and lagging deps. `--svg` writes the graph alone |
 | `graph [--dot]` | The whole DAG in release waves |
-| `plan <seeds> \| --changed [--exclude x] [--write]` | The seeds plus everything downstream, in waves, with an action each. A project name seeds all its units. `--write` saves `dagbump.plan` |
+| `plan <seeds> \| --changed [--exclude x] [--write] [--carry old]` | The seeds plus everything downstream, in waves, with an action each. A project name seeds all its units. `--write` saves `dagbump.plan` |
 | `notes [plan] --agent cmd` | Fill bump and notes in the plan file through an agent |
 | `apply [plan] [--dry-run \| --yes] [--proxy-wait 10m]` | Check the plan file, then run it wave by wave |
 | `context <name>` | Commits, merges, diffstat and pending updates since the last tag, for writing notes |

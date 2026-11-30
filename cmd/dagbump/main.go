@@ -639,12 +639,13 @@ type planNodeView struct {
 	Updates    []edgeView       `json:"updates"`
 	Unreleased []dagbump.Commit `json:"unreleased"`
 	Warnings   []string         `json:"warnings"`
+	Held       bool             `json:"held,omitempty"`
 }
 
 func planCmd() *cobra.Command {
 	var changed, write bool
 	var exclude []string
-	var out string
+	var out, carry string
 	c := &cobra.Command{
 		Use:   "plan [projects or units...]",
 		Short: "Which units need a release, and in what order",
@@ -656,7 +657,12 @@ release to see what is left.
 
 --write saves the plan to dagbump.plan (or --out): each unit's commits, changed
 folders and dependency updates, with empty bump and notes fields to fill in.
-dagbump apply then runs it.`,
+dagbump apply then runs it.
+
+--carry <old plan> keeps bump, version, notes, only and skip from an earlier
+plan for each unit still at the same version whose commits include all the
+old plan saw. New commits become a warning on the unit. Units the old plan
+skipped stay skipped, and their dependents do not wait on them.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			g, err := loadGraph()
 			if err != nil {
@@ -676,15 +682,29 @@ dagbump apply then runs it.`,
 			if len(opts.Seeds) == 0 && !changed {
 				return fmt.Errorf("name the projects to start from, or pass --changed")
 			}
+			var old *dagbump.PlanFile
+			if carry != "" {
+				if old, err = dagbump.LoadPlanFile(dagbump.PlanPath(carry)); err != nil {
+					return err
+				}
+				opts.Hold = old.Held(g)
+			}
 			plan, err := g.Plan(opts)
 			if err != nil {
 				return err
 			}
-			if write {
-				pf, err := g.NewPlanFile(plan, args, changed)
-				if err != nil {
+			var pf *dagbump.PlanFile
+			if write || old != nil {
+				if pf, err = g.NewPlanFile(plan, args, changed); err != nil {
 					return err
 				}
+			}
+			if old != nil {
+				for _, msg := range pf.CarryFrom(old, old.Path()) {
+					fmt.Println("carry " + msg)
+				}
+			}
+			if write {
 				path := dagbump.PlanPath(out)
 				if err := pf.Save(path); err != nil {
 					return err
@@ -705,7 +725,7 @@ dagbump apply then runs it.`,
 				u := n.Unit
 				v := planNodeView{Wave: n.Wave, Unit: u.Name, Project: u.Project.Name, Path: dagbump.CompactPath(u.Project.Dir),
 					Kind: u.Kind(), Versioning: "lockstep", Config: u.Project.HasConfig, Seed: n.Seed, Action: n.Action,
-					Version: u.Version, Reasons: n.Reasons, Unreleased: u.Unreleased, Warnings: u.Project.Warnings}
+					Version: u.Version, Reasons: n.Reasons, Unreleased: u.Unreleased, Warnings: u.Project.Warnings, Held: n.Held}
 				if !u.Lockstep() {
 					v.Versioning = "changed"
 				}
@@ -727,6 +747,9 @@ dagbump apply then runs it.`,
 				if v.Seed {
 					seed = " (seed)"
 				}
+				if v.Held {
+					seed += " (held)"
+				}
 				fmt.Printf("  %-8s %s %s%s\n", v.Action, v.Unit, dash(v.Version), seed)
 				for _, r := range v.Reasons {
 					fmt.Printf("      - %s\n", r)
@@ -743,6 +766,7 @@ dagbump apply then runs it.`,
 	c.Flags().StringSliceVar(&exclude, "exclude", nil, "leave these projects or units (and what only they pull in) out")
 	c.Flags().BoolVar(&write, "write", false, "save the plan file for notes and apply")
 	c.Flags().StringVar(&out, "out", "", "plan file path (default ./dagbump.plan)")
+	c.Flags().StringVar(&carry, "carry", "", "keep bump, notes and skip from this earlier plan file where its units have not moved on")
 	return c
 }
 

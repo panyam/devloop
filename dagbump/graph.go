@@ -377,6 +377,9 @@ type PlanNode struct {
 	Unit *Unit
 	Wave int
 	Seed bool
+	// Held units stay at their current tag: the plan file marks them skip,
+	// and dependents do not wait on them.
+	Held bool
 	// Action is release (tag a new version), update (dependency bump only,
 	// for apps) or none.
 	Action  string
@@ -395,6 +398,10 @@ type PlanOptions struct {
 	Seeds   []*Unit
 	Changed bool // add every lib with unreleased commits or lagging deps as a seed
 	Exclude map[string]bool
+	// Hold names units that count as at their current tag, such as units
+	// skipped in an earlier plan. They stay in the plan, marked skip, and
+	// pull in no dependents.
+	Hold map[string]bool
 }
 
 // SeedsFor resolves a name to units: a unit name gives that unit, a project
@@ -443,6 +450,9 @@ func (g *Graph) Plan(opts PlanOptions) (*Plan, error) {
 	for len(queue) > 0 {
 		u := queue[0]
 		queue = queue[1:]
+		if opts.Hold[u.Name] {
+			continue
+		}
 		for _, e := range g.Users[u] {
 			if e.Propagates && !set[e.From] && !g.excluded(opts, e.From) {
 				set[e.From] = true
@@ -467,7 +477,7 @@ func (g *Graph) Plan(opts PlanOptions) (*Plan, error) {
 			}
 			seen := map[string]bool{}
 			for _, e := range g.Deps[u] {
-				upstreamReleasing := set[e.To] && action[e.To] == "release" && !(e.Kind == "npm" && e.LocalReplace != "")
+				upstreamReleasing := set[e.To] && action[e.To] == "release" && !opts.Hold[e.To.Name] && !(e.Kind == "npm" && e.LocalReplace != "")
 				if !e.Lagging && !upstreamReleasing {
 					continue
 				}
@@ -498,6 +508,10 @@ func (g *Graph) Plan(opts PlanOptions) (*Plan, error) {
 				}
 			} else if n.Seed {
 				n.Reasons = append(n.Reasons, "nothing unreleased")
+			}
+			if opts.Hold[u.Name] {
+				n.Held = true
+				n.Reasons = append(n.Reasons, "held at "+dashIfEmpty(u.Version)+": skipped in the carried plan")
 			}
 			action[u] = n.Action
 			plan.Nodes = append(plan.Nodes, n)
