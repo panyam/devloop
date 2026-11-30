@@ -3,6 +3,8 @@ package dagbump
 import (
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -79,6 +81,41 @@ func TestApplyWaitsForProxy(t *testing.T) {
 	}
 	got := strings.Join(order(), " ")
 	if want := "/example.com/base/@v/v0.2.0.info /example.com/base/@v/v0.2.0.info /example.com/mid/@v/v0.2.0.info /example.com/mid/@v/v0.2.0.info"; got != want {
+		t.Fatalf("proxy requests:\n%s\nwant\n%s", got, want)
+	}
+}
+
+func TestMakeReleaseWaitsForProxy(t *testing.T) {
+	root := t.TempDir()
+	dir := repo(t, root, "mk", map[string]string{
+		"go.mod":     gomod("example.com/mk"),
+		"mk.go":      "package mk\n",
+		"sub/go.mod": gomod("example.com/mk/sub"),
+		"sub/sub.go": "package sub\n",
+		"Makefile":   "tag:\n\tgit tag -a $(V) -m $(V) && git tag -a sub/$(V) -m $(V)\n",
+	}, "v0.1.0", "sub/v0.1.0")
+	commitFile(t, dir, "more.go", "package mk\n")
+	m := manifestFor(t, root)
+	bare := filepath.Join(root, "remotes", "mk.git")
+	sh(t, root, "git init -q --bare -b main "+bare)
+	sh(t, dir, "git remote set-url origin "+bare+" && git push -q origin main --tags && git fetch -q origin && git remote set-head origin main")
+	bin := t.TempDir()
+	must(t, os.WriteFile(filepath.Join(bin, "gh"), []byte("#!/bin/sh\nexit 0\n"), 0o755))
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	_, order := fakeProxy(t, 1)
+
+	g, err := BuildGraph(m)
+	must(t, err)
+	u, _ := g.Get("mk")
+	out := &strings.Builder{}
+	if _, err := g.Release(u, &Runner{Out: out}, ReleaseOptions{Bump: "minor", ProxyWait: 5 * time.Second}); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if !strings.Contains(out.String(), "make tag") {
+		t.Fatalf("not the make path:\n%s", out)
+	}
+	got := strings.Join(order(), " ")
+	if want := "/example.com/mk/sub/@v/v0.2.0.info /example.com/mk/@v/v0.2.0.info /example.com/mk/sub/@v/v0.2.0.info /example.com/mk/@v/v0.2.0.info"; got != want {
 		t.Fatalf("proxy requests:\n%s\nwant\n%s", got, want)
 	}
 }

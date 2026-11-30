@@ -1026,7 +1026,17 @@ func (g *Graph) releaseMake(u *Unit, r *Runner, v, notes string, opts ReleaseOpt
 	if err := r.Step(p.Dir, fmt.Sprintf(`subs=$(git tag -l '*/%s'); [ -z "$subs" ] || git push origin $subs`, v)); err != nil {
 		return nil, err
 	}
-	return rp, ghRelease(p, r, v, v, notes)
+	if err := ghRelease(p, r, v, v, notes); err != nil {
+		return nil, err
+	}
+	// The make targets choose which modules to tag; wait for the ones they did.
+	var mods []string
+	for _, m := range p.Modules {
+		if _, err := git(p.Dir, "rev-parse", "-q", "--verify", "refs/tags/"+TagName(m.TagPrefix, v)); err == nil {
+			mods = append(mods, m.Path+"@"+v)
+		}
+	}
+	return rp, waitProxy(mods, r, opts.ProxyWait)
 }
 
 // InferConfig proposes a .dagbump.yaml from the repo's tags and files. The

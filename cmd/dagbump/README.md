@@ -115,7 +115,9 @@ master, then a clean tree, then the newest commit. Existing entries keep their p
 Each repo can carry a `.dagbump.yaml` at its root. It says which Go modules and npm packages
 share a version, and how a release runs. With the file present, `dagbump release` runs every
 step itself, and the repo's `make tag`, `tag-push` and `bump-root` targets are no longer needed.
-Without the file, dagbump falls back to those make targets.
+Without the file, dagbump falls back to those make targets. After the push it still waits for
+the Go proxy to serve each module the targets tagged (step 9 below). Version files other than
+`VERSION` are up to `make bump-root`, since `version_files` lives in the file.
 
 `dagbump init <project>` proposes the file from the repo's tags. It puts the modules tagged at
 the latest release, every public package.json, and `VERSION` into one lockstep unit. Review the

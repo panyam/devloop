@@ -1018,7 +1018,8 @@ lockstep units tag every module; changed units (or --only) tag the modules
 changed since their own last tag, plus the unit's modules that require them.
 
 Without a .dagbump.yaml it drives make bump-root / bump-siblings / tag when
-the Makefile has them, else plain git tag.`,
+the Makefile has them, else plain git tag. Either way it waits for the Go
+proxy after the push.`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			g, u, err := prepare(optArg(args), dryRun)
