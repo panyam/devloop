@@ -30,6 +30,23 @@ instructions, then the unit's context as JSON. `$DAGBUMP_CONTEXT` names a file h
 JSON. The command prints optional front matter (`bump: minor`) and then the notes. Claude in
 plan mode can read the repo and run `git show`, and it cannot edit anything.
 
+An agent that is already running, such as the one driving the cascade, can write the notes itself
+from the same prompt:
+
+```
+dagbump notes --next                 # the next unit needing notes, then its prompt
+dagbump notes --prompt <unit>        # the prompt for a named unit, to hand a wave to helpers
+dagbump notes --set <unit> < reply   # front matter, then notes, as --agent prints them
+```
+
+`--next` goes in wave order, so each prompt lists the versions earlier waves picked. It prints
+nothing once every release unit has notes. `--set` refuses a skipped or released unit, a bump
+other than patch, minor or major, and empty notes. Front matter in the reply replaces both
+`bump` and `version`.
+
+The prompt's context carries `counted_commits`: the unit's commits, leaving out dependency bumps
+and `docs:` and `chore:` commits. More than 10 asks for at least a minor bump.
+
 `apply` refuses a unit whose repo has commits the plan did not see, since its notes would
 describe the wrong change set. Before each unit it reloads the graph, so each unit sees the tags
 pushed by the units before it. After each unit it writes `status`, `released`, `tags` and

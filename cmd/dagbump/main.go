@@ -772,6 +772,8 @@ skipped stay skipped, and their dependents do not wait on them.`,
 
 func notesCmd() *cobra.Command {
 	var opts dagbump.NotesOptions
+	var next bool
+	var promptUnit, setUnit string
 	c := &cobra.Command{
 		Use:   "notes [plan file]",
 		Short: "Fill bump and notes in a plan file by running an agent per release",
@@ -783,20 +785,76 @@ notes. The plan file is saved after each unit.
 
   dagbump notes --agent 'claude -p --permission-mode plan'
 
-Plan mode lets the agent read the repo and run git show, and stops it editing.`,
+Plan mode lets the agent read the repo and run git show, and stops it editing.
+
+An agent that is already running can write the notes itself instead:
+
+  dagbump notes --next             # next unit needing notes: its name, then its prompt
+  dagbump notes --prompt <unit>    # the prompt for a named unit
+  dagbump notes --set <unit> < reply.md
+
+--next prints nothing once every release unit has notes. --set reads the same
+reply format --agent does and saves the plan.`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if opts.Agent == "" {
-				return fmt.Errorf("give --agent, e.g. --agent 'claude -p --permission-mode plan'")
+			modes := 0
+			for _, on := range []bool{opts.Agent != "", next, promptUnit != "", setUnit != ""} {
+				if on {
+					modes++
+				}
+			}
+			if modes != 1 {
+				return fmt.Errorf("give one of --agent, --next, --prompt or --set")
 			}
 			pf, err := dagbump.LoadPlanFile(dagbump.PlanPath(optArg(args)))
 			if err != nil {
 				return err
 			}
+			switch {
+			case setUnit != "":
+				reply, err := io.ReadAll(os.Stdin)
+				if err != nil {
+					return err
+				}
+				if err := pf.SetNotes(setUnit, string(reply)); err != nil {
+					return err
+				}
+				fmt.Fprintf(os.Stderr, "%s: saved to %s", setUnit, pf.Path())
+				if pf.NextForNotes() == nil {
+					fmt.Fprint(os.Stderr, "; every release unit has notes")
+				}
+				fmt.Fprintln(os.Stderr)
+				return nil
+			case next || promptUnit != "":
+				unit := promptUnit
+				if next {
+					pu := pf.NextForNotes()
+					if pu == nil {
+						if jsonOut {
+							return printJSON(map[string]bool{"done": true})
+						}
+						fmt.Fprintln(os.Stderr, "every release unit has notes")
+						return nil
+					}
+					unit = pu.Unit
+				}
+				prompt, ctx, err := pf.NotesPrompt(unit)
+				if err != nil {
+					return err
+				}
+				if jsonOut {
+					return printJSON(map[string]any{"unit": unit, "prompt": prompt, "context": json.RawMessage(ctx)})
+				}
+				fmt.Printf("%s\n%s", unit, prompt)
+				return nil
+			}
 			opts.Out = os.Stdout
 			return dagbump.FillNotes(pf, opts)
 		},
 	}
+	c.Flags().BoolVar(&next, "next", false, "print the next unit needing notes and its prompt, for an agent to answer with --set")
+	c.Flags().StringVar(&promptUnit, "prompt", "", "print the notes prompt for this unit")
+	c.Flags().StringVar(&setUnit, "set", "", "read a reply (front matter, then notes) on stdin into this unit")
 	c.Flags().StringVar(&opts.Agent, "agent", "", "shell command that reads the prompt on stdin and prints the notes")
 	c.Flags().IntVar(&opts.Jobs, "jobs", 2, "agents to run at once within a wave")
 	c.Flags().BoolVar(&opts.Force, "force", false, "redo units that already have notes")
