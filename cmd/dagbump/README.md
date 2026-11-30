@@ -185,7 +185,7 @@ module of the unit that requires it. The unit's other modules keep their version
 | `graph [--dot]` | The whole DAG in release waves |
 | `plan <seeds> \| --changed [--exclude x] [--write]` | The seeds plus everything downstream, in waves, with an action each. A project name seeds all its units. `--write` saves `dagbump.plan` |
 | `notes [plan] --agent cmd` | Fill bump and notes in the plan file through an agent |
-| `apply [plan] [--dry-run \| --yes]` | Check the plan file, then run it wave by wave |
+| `apply [plan] [--dry-run \| --yes] [--proxy-wait 10m]` | Check the plan file, then run it wave by wave |
 | `context <name>` | Commits, merges, diffstat and pending updates since the last tag, for writing notes |
 | `update [name] [--push] [--wait 10m]` | Move deps on other units to their latest tags, tidy, build, commit. Waits for CI-published versions to appear |
 | `release [name] --version vX \| --bump b [--notes f] [--only dirs]` | Tag, push, publish |
@@ -228,8 +228,12 @@ dependency lags, or when nothing is unreleased. With a `.dagbump.yaml` it runs t
 6. Restore the replaces in a new commit, then run the `post_tag` hooks.
 7. Push the branch, then the marker tag alone, then the rest in one push. GitHub raises no push
    event for a push carrying many tags, so the marker tag goes first on its own.
-8. Run `npm publish` when `publish.npm` is direct, then `gh release create`, then the
-   `post_release` hooks.
+8. Run `npm publish` when `publish.npm` is direct, then `gh release create`.
+9. Wait, up to `--proxy-wait` (default 10m, 0 skips), until the Go module proxy serves each
+   tagged module's `@v/V.info`. Then run the `post_release` hooks. A dependent's CI that asks
+   the proxy for a tag before the proxy has seen it gets a 404. The proxy can cache that 404
+   for hours. The wait reads your own `GOPROXY` and skips modules matching `GOPRIVATE` or
+   `GONOPROXY`, and it skips the check when the first proxy entry is `direct` or `off`.
 
 `update` and `release` set GOPRIVATE to the projects' module paths. `go mod tidy` then
 resolves a tag pushed a moment ago, without waiting for proxy.golang.org. npm specs that start

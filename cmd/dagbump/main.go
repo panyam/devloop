@@ -781,7 +781,7 @@ Plan mode lets the agent read the repo and run git show, and stops it editing.`,
 
 func applyCmd() *cobra.Command {
 	var dryRun, yes, allowEmpty bool
-	var wait time.Duration
+	var wait, proxyWait time.Duration
 	c := &cobra.Command{
 		Use:   "apply [plan file]",
 		Short: "Run a plan file: updates and releases, wave by wave",
@@ -821,13 +821,14 @@ Without --dry-run or --yes it only checks the plan and prints the releases.`,
 			if err != nil {
 				return err
 			}
-			return dagbump.Apply(m, pf, dagbump.ApplyOptions{DryRun: dryRun, Wait: wait, Out: os.Stdout})
+			return dagbump.Apply(m, pf, dagbump.ApplyOptions{DryRun: dryRun, Wait: wait, ProxyWait: proxyWait, Out: os.Stdout})
 		},
 	}
 	c.Flags().BoolVar(&dryRun, "dry-run", false, "print every step, change nothing")
 	c.Flags().BoolVar(&yes, "yes", false, "run it: tags, pushes and publishes")
 	c.Flags().BoolVar(&allowEmpty, "allow-empty-notes", false, "release units whose notes are empty")
 	c.Flags().DurationVar(&wait, "wait", 10*time.Minute, "how long update waits for new versions to resolve")
+	c.Flags().DurationVar(&proxyWait, "proxy-wait", 10*time.Minute, "how long a release waits for the Go proxy to serve its new tags (0 skips)")
 	return c
 }
 
@@ -985,7 +986,9 @@ With a .dagbump.yaml, dagbump runs the steps:
   5. tag: the marker tag (root, carries the notes), then <dir>/V per module
   6. restore the replaces; post_tag hooks
   7. push the branch, the marker tag alone, then the rest
-  8. npm publish (publish.npm: direct), gh release, post_release hooks
+  8. npm publish (publish.npm: direct), gh release
+  9. wait for the Go proxy to serve each tagged module (--proxy-wait), so a
+     dependent's CI does not cache a 404; post_release hooks
 
 lockstep units tag every module; changed units (or --only) tag the modules
 changed since their own last tag, plus the unit's modules that require them.
@@ -1019,5 +1022,6 @@ the Makefile has them, else plain git tag.`,
 	c.Flags().BoolVar(&opts.NoPush, "no-push", false, "stop after tagging locally")
 	c.Flags().BoolVar(&opts.AllowLagging, "allow-lagging", false, "release even if deps lag their latest tags")
 	c.Flags().BoolVar(&opts.Force, "force", false, "release even with no unreleased commits")
+	c.Flags().DurationVar(&opts.ProxyWait, "proxy-wait", 10*time.Minute, "how long to wait for the Go proxy to serve the new tags (0 skips)")
 	return c
 }

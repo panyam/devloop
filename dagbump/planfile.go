@@ -227,7 +227,9 @@ func (pf *PlanFile) Resolve(allowEmptyNotes bool) []string {
 type ApplyOptions struct {
 	DryRun bool
 	Wait   time.Duration
-	Out    io.Writer
+	// ProxyWait is passed to each release; see ReleaseOptions.
+	ProxyWait time.Duration
+	Out       io.Writer
 }
 
 // Apply runs the plan file unit by unit in wave order: dependency updates,
@@ -341,7 +343,7 @@ func applyUnit(m *Manifest, pu *PlanUnit, opts ApplyOptions, save func() error) 
 	}
 	notesFile.Close()
 	rp, err := g.Release(u, r, ReleaseOptions{Version: pu.Version, Notes: notesFile.Name(), Only: pu.Only,
-		AllowLagging: opts.DryRun, Force: opts.DryRun})
+		AllowLagging: opts.DryRun, Force: opts.DryRun, ProxyWait: opts.ProxyWait})
 	if err != nil {
 		return err
 	}

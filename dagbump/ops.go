@@ -430,6 +430,9 @@ type ReleaseOptions struct {
 	NoPush       bool
 	AllowLagging bool
 	Force        bool
+	// ProxyWait is how long to wait, after the push, for the Go module
+	// proxy to serve each tagged module. Zero skips the wait.
+	ProxyWait time.Duration
 }
 
 // ReleasePlan is what Release will tag.
@@ -854,6 +857,13 @@ func (g *Graph) releaseNative(u *Unit, r *Runner, rp *ReleasePlan, notes string,
 		if err := ghRelease(p, r, rp.Tags[0], v, notes); err != nil {
 			return err
 		}
+	}
+	var mods []string
+	for _, m := range rp.Modules {
+		mods = append(mods, m.Path+"@"+v)
+	}
+	if err := waitProxy(mods, r, opts.ProxyWait); err != nil {
+		return err
 	}
 	for _, h := range c.Hooks.PostRelease {
 		if err := r.Step(p.Dir, h); err != nil {
