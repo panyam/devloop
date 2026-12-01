@@ -783,7 +783,7 @@ skipped stay skipped, and their dependents do not wait on them.`,
 						releases++
 					}
 				}
-				fmt.Printf("wrote %s: %d unit(s), %d release(s) need bump and notes\n", path, len(pf.Units), releases)
+				fmt.Printf("wrote %s: %d unit(s), %d release(s), %d need bump and notes\n", path, len(pf.Units), releases, pf.Unfilled())
 				if !jsonOut {
 					return nil
 				}

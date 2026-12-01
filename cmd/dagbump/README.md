@@ -24,6 +24,12 @@ dagbump apply --yes                # update, release, push, publish, wave by wav
 against. It also records the unit's commits, changed folders and dependency updates. It leaves
 `bump`, `version`, `notes`, `only` and `skip` empty for whoever writes the notes.
 
+A release pulls in each unit that depends on it. A lib joins as a release when a module it tags
+requires the new version, or when a public package.json depends on it outside
+`devDependencies`. An app joins as an update through any of its go.mod or package.json files,
+private or not. For `devDependencies`, `npm_dev_deps` in `.dagbump.yaml` decides: by default
+they count in an app, since its bundler builds them in, and not in a lib.
+
 `notes --agent` runs a command once per release unit with empty notes, in that unit's repo
 folder. Units in one wave run in parallel, up to `--jobs`. The command reads a prompt on stdin:
 instructions, then the unit's context as JSON. `$DAGBUMP_CONTEXT` names a file holding the same
@@ -192,6 +198,7 @@ units:
 | `pr`, `pr_timeout` | `pr: true` runs this repo in PR mode on every `apply`, `release` and `update --push`; see [PR mode](#pr-mode). `pr_timeout` bounds the wait for checks. Default 30m |
 | `tools.npm` | Top level only. This repo's npm tool: `npm`, `pnpm` or `yarn`. Overrides detection and the manifest's enforced choice |
 | `kind`, `ignore_commits` | Top level only. Same meaning as in the manifest |
+| `npm_dev_deps` | Top level only. Whether a release of a package in `devDependencies` pulls this repo into a plan. Default: true for an app, false for a lib |
 
 To release one module of a lockstep unit without the rest, run
 `dagbump release mcpkit --version v0.9.1 --only ext/auth`. That call tags `ext/auth` and every

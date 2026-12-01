@@ -31,6 +31,11 @@ type RepoConfig struct {
 	PR bool `yaml:"pr,omitempty"`
 	// PRTimeout bounds the wait for a PR's checks. Zero means 30m.
 	PRTimeout time.Duration `yaml:"pr_timeout,omitempty"`
+	// NpmDevDeps says whether a release of a package this repo lists in
+	// devDependencies pulls the repo into a plan. Unset means true for an
+	// app, since a bundler builds devDependencies into it, and false for a
+	// lib, whose users never install them.
+	NpmDevDeps *bool `yaml:"npm_dev_deps,omitempty"`
 }
 
 // UnitConfig is one version line: the modules and packages tagged together.
