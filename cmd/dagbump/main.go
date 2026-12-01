@@ -478,18 +478,34 @@ func dash(s string) string {
 }
 
 func statusCmd() *cobra.Command {
-	var markdown bool
+	var markdown, fetch, dryRun bool
+	var post string
 	c := &cobra.Command{
 		Use:   "status",
 		Short: "What needs attention: unreleased libraries, lagging deps, clone warnings",
 		Long: `Prints libraries with unreleased commits (most first), units whose deps lag
 the latest tags, each project's warnings (uncommitted changes, local replaces,
-off the default branch), and the waves "plan --changed" would release.
+off the default branch, behind origin), and the waves "plan --changed" would
+release.
 
 --markdown prints the same report for a GitHub issue or comment, with the plan
-in a collapsed block. --json prints the data.`,
+in a collapsed block. --json prints the data.
+
+--fetch runs git fetch --tags in every clone first, so the report sees
+releases made elsewhere. It moves no working tree.
+
+--post owner/repo#N writes the markdown report as issue N's body. With
+owner/repo alone it reuses the open issue titled "dagbump status", or creates
+and pins one. Run it nightly from cron or launchd; see the README.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if fetch {
+				m, err := loadManifest(true)
+				if err != nil {
+					return err
+				}
+				dagbump.FetchAll(m)
+			}
 			g, err := loadGraph()
 			if err != nil {
 				return err
@@ -497,6 +513,19 @@ in a collapsed block. --json prints the data.`,
 			s, err := g.Status()
 			if err != nil {
 				return err
+			}
+			if post != "" {
+				var body strings.Builder
+				s.WriteMarkdown(&body)
+				num, err := dagbump.PostStatus(post, body.String(), &dagbump.Runner{DryRun: dryRun, Out: os.Stdout})
+				if err != nil {
+					return err
+				}
+				if num != "" {
+					repo, _, _ := strings.Cut(post, "#")
+					fmt.Printf("posted to https://github.com/%s/issues/%s\n", repo, num)
+				}
+				return nil
 			}
 			switch {
 			case jsonOut:
@@ -510,6 +539,9 @@ in a collapsed block. --json prints the data.`,
 		},
 	}
 	c.Flags().BoolVar(&markdown, "markdown", false, "print GitHub markdown, for an issue or comment")
+	c.Flags().BoolVar(&fetch, "fetch", false, "git fetch --tags in every clone before reporting")
+	c.Flags().StringVar(&post, "post", "", "write the markdown report to a GitHub issue: owner/repo#N, or owner/repo for a pinned \"dagbump status\" issue")
+	c.Flags().BoolVar(&dryRun, "dry-run", false, "with --post, print the gh commands instead of running them")
 	return c
 }
 

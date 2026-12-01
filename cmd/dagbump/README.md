@@ -215,7 +215,7 @@ module of the unit that requires it. The unit's other modules keep their version
 | `link <dependent> <dependency>` / `unlink` | Add or drop a manual edge |
 | `list [--pretty] [--html f] [--svg f] [--open]` | Version, unreleased commits, lagging deps and warnings per project. `--pretty` draws a boxed table and wraps the notes inside their cell. `--html` writes a self-contained page with the DAG in waves and a sortable table. Hover a unit to trace its deps, click it for its commits and lagging deps. `--svg` writes the graph alone |
 | `graph [--dot]` | The whole DAG in release waves |
-| `status [--markdown]` | What needs attention: libraries with unreleased commits, units lagging a dependency, clone warnings, and what `plan --changed` would release. `--markdown` prints it for a GitHub issue |
+| `status [--markdown] [--fetch] [--post owner/repo[#N]]` | What needs attention: libraries with unreleased commits, units lagging a dependency, clone warnings (including clones behind origin), and what `plan --changed` would release. `--markdown` prints it for a GitHub issue. `--fetch` fetches every clone first. `--post` writes the report to an issue; see [Status report](#status-report) |
 | `plan <seeds> \| --changed [--exclude x] [--write] [--carry old]` | The seeds plus everything downstream, in waves, with an action each. A project name seeds all its units. `--write` saves `dagbump.plan` |
 | `notes [plan] --agent cmd` | Fill bump and notes in the plan file through an agent |
 | `apply [plan] [--dry-run \| --yes] [--proxy-wait 10m]` | Check the plan file, then run it wave by wave |
@@ -226,6 +226,41 @@ module of the unit that requires it. The unit's other modules keep their version
 Every command takes `--json`, and `update` and `release` take `--dry-run`. `init`, `context`,
 `update` and `release` default to the repo holding the current folder, so a Makefile can call
 `dagbump release` without a manifest.
+
+## Status report
+
+`dagbump status --fetch --post owner/repo` keeps one pinned issue up to date with the report.
+It looks for the open issue titled "dagbump status" and replaces its body. When there is none,
+it creates and pins one. `--post owner/repo#N` writes to issue N instead. `--fetch` runs `git
+fetch --tags` in every clone first, so the report sees releases made on other machines or by
+CI. It moves no working tree, so a clone behind origin shows up as a warning. `--dry-run` prints
+the `gh` commands.
+
+Run it nightly. With cron (`crontab -e`):
+
+```
+30 6 * * * zsh -lc 'dagbump status --fetch --post panyam/devloop' >> ~/.cache/dagbump-status.log 2>&1
+```
+
+With launchd, save this as `~/Library/LaunchAgents/dev.dagbump.status.plist` and load it with
+`launchctl load` followed by that path:
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>dev.dagbump.status</string>
+  <key>ProgramArguments</key>
+  <array><string>/bin/zsh</string><string>-lc</string><string>dagbump status --fetch --post panyam/devloop</string></array>
+  <key>StartCalendarInterval</key><dict><key>Hour</key><integer>6</integer><key>Minute</key><integer>30</integer></dict>
+  <key>StandardOutPath</key><string>/tmp/dagbump-status.log</string>
+  <key>StandardErrorPath</key><string>/tmp/dagbump-status.log</string>
+</dict>
+</plist>
+```
+
+The login shell (`zsh -lc`) picks up `$DAGBUMP_MANIFEST` and the `gh` login.
 
 ## How it decides
 
