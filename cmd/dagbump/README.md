@@ -188,6 +188,7 @@ units:
 | `notes.changelog`, `notes.file` | Where notes land. Default: `CHANGELOG.md` if present, `docs/releases/{V}.md` if that folder exists. `none` turns one off |
 | `hooks.pre_tag`, `post_tag`, `post_release` | Shell commands run in the repo root with `V` and `NOTES` set |
 | `check` | Runs after a dependency update in place of `go build ./...` |
+| `pr`, `pr_timeout` | `pr: true` runs this repo in PR mode on every `apply`, `release` and `update --push`; see [PR mode](#pr-mode). `pr_timeout` bounds the wait for checks. Default 30m |
 | `tools.npm` | Top level only. This repo's npm tool: `npm`, `pnpm` or `yarn`. Overrides detection and the manifest's enforced choice |
 | `kind`, `ignore_commits` | Top level only. Same meaning as in the manifest |
 
@@ -260,13 +261,41 @@ dependency lags, or when nothing is unreleased. With a `.dagbump.yaml` it runs t
    Then a `<dir>/V` tag goes on each module.
 6. Restore the replaces in a new commit, then run the `post_tag` hooks.
 7. Push the branch, then the marker tag alone, then the rest in one push. GitHub raises no push
-   event for a push carrying many tags, so the marker tag goes first on its own.
+   event for a push carrying many tags, so the marker tag goes first on its own. In PR mode the
+   commits reach the branch through a PR first; see below.
 8. Run `npm publish` when `publish.npm` is direct, then `gh release create`.
 9. Wait, up to `--proxy-wait` (default 10m, 0 skips), until the Go module proxy serves each
    tagged module's `@v/V.info`. Then run the `post_release` hooks. A dependent's CI that asks
    the proxy for a tag before the proxy has seen it gets a 404. The proxy can cache that 404
    for hours. The wait reads your own `GOPROXY` and skips modules matching `GOPRIVATE` or
    `GONOPROXY`, and it skips the check when the first proxy entry is `direct` or `off`.
+
+## PR mode
+
+A repo with branch protection rejects a direct push to its default branch. `--pr` on `apply`,
+`release` and `update --push`, or `pr: true` in the repo's `.dagbump.yaml`, sends the commits
+through a pull request instead:
+
+1. Steps 1 to 6 run as usual, so the tags exist only in the local clone.
+2. The commits go to branch `dagbump/<unit>-<V>` (`dagbump/<unit>-deps` for an update), and a
+   PR opens against the default branch with the notes as its body.
+3. dagbump waits up to `--pr-timeout` (default 30m) for the PR's checks. A PR with no checks
+   after a minute counts as passing.
+4. It merges with `gh pr merge --merge`. A merge commit keeps the PR's commits, so the local
+   tags still point at commits on the default branch. Squash and rebase merges would not, so
+   PR mode refuses a repo with merge commits turned off.
+5. The local branch fast-forwards to the merge, and steps 7 to 9 push the tags and publish.
+
+Checks run on the updated dependencies before any tag goes out (issue 25).
+
+A failed check, a refused merge (an approval is missing) or a timeout stops the unit. dagbump
+deletes the local tags and resets the branch to origin's, and the PR stays open. The rerun
+rebuilds the commits. When the PR branch already holds commits with the same trees, dagbump
+moves the tags onto them and skips the push, so the PR keeps its checks and approvals. In
+`apply`, a unit in PR mode stays `pending` until its PR merges, so a rerun redoes the update.
+
+PR mode needs a `.dagbump.yaml`, since the make-target path tags inside `make tag`. It needs
+a github.com origin and the `gh` CLI.
 
 `update` and `release` set GOPRIVATE to the projects' module paths. `go mod tidy` then
 resolves a tag pushed a moment ago, without waiting for proxy.golang.org. npm specs that start
