@@ -885,7 +885,7 @@ func (g *Graph) releaseNative(u *Unit, r *Runner, rp *ReleasePlan, notes string,
 		return err
 	}
 
-	// 8. publish
+	// 8. publish to npm
 	switch u.NpmPublish() {
 	case "direct":
 		for _, n := range npmOrder(rp.Npm) {
@@ -898,17 +898,16 @@ func (g *Graph) releaseNative(u *Unit, r *Runner, rp *ReleasePlan, notes string,
 			r.Note("npm packages publish from CI on %s; `dagbump update` on dependents waits for them", rp.Tags[0])
 		}
 	}
+	// 9. wait for the proxy, then the GitHub release, so tag CI that runs
+	// on release: published finds every module served.
+	waitErr := waitProxy(proxyMods(rp.Modules, v), r, opts.ProxyWait)
 	if c.Publish.GitHubRelease == nil || *c.Publish.GitHubRelease {
 		if err := ghRelease(p, r, rp.Tags[0], v, notes); err != nil {
 			return err
 		}
 	}
-	var mods []string
-	for _, m := range rp.Modules {
-		mods = append(mods, m.Path+"@"+v)
-	}
-	if err := waitProxy(mods, r, opts.ProxyWait); err != nil {
-		return err
+	if waitErr != nil {
+		return waitErr
 	}
 	for _, h := range c.Hooks.PostRelease {
 		if err := r.Step(p.Dir, h); err != nil {
@@ -1077,17 +1076,19 @@ func (g *Graph) releaseMake(u *Unit, r *Runner, v, notes string, opts ReleaseOpt
 	if err := r.Step(p.Dir, fmt.Sprintf(`subs=$(git tag -l '*/%s'); [ -z "$subs" ] || git push origin $subs`, v)); err != nil {
 		return nil, err
 	}
+	// The make targets choose which modules to tag; wait for the ones they
+	// did, then create the GitHub release.
+	var tagged []*GoModule
+	for _, m := range p.Modules {
+		if _, err := git(p.Dir, "rev-parse", "-q", "--verify", "refs/tags/"+TagName(m.TagPrefix, v)); err == nil {
+			tagged = append(tagged, m)
+		}
+	}
+	waitErr := waitProxy(proxyMods(tagged, v), r, opts.ProxyWait)
 	if err := ghRelease(p, r, v, v, notes); err != nil {
 		return nil, err
 	}
-	// The make targets choose which modules to tag; wait for the ones they did.
-	var mods []string
-	for _, m := range p.Modules {
-		if _, err := git(p.Dir, "rev-parse", "-q", "--verify", "refs/tags/"+TagName(m.TagPrefix, v)); err == nil {
-			mods = append(mods, m.Path+"@"+v)
-		}
-	}
-	return rp, waitProxy(mods, r, opts.ProxyWait)
+	return rp, waitErr
 }
 
 // InferConfig proposes a .dagbump.yaml from the repo's tags and files. The
