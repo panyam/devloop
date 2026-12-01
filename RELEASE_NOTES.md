@@ -1,5 +1,20 @@
 # Devloop Release Notes
 
+## [v0.3.0] - 2026-12-01
+
+This release lets dagbump land its commits through pull requests, report the state of every repo to a pinned issue, and warm the Go proxy without tripping GitHub's rate limits.
+
+### Added
+- PR mode for `apply`, `update` and `release` (`--pr`, `--pr-timeout`, or `pr: true` and `pr_timeout` in `.dagbump.yaml`). The commits go through a PR, dagbump waits for its checks and merges it with a merge commit, and only then pushes the tags (PR 46).
+- `dagbump status --fetch` fetches every clone first, and warns when a clone is behind its origin (PR 45).
+- `dagbump status --post owner/repo[#N]` writes the report to a pinned "dagbump status" issue, creating it when needed. `--dry-run` prints the gh commands (PR 45).
+- The status report ends with the next command to run (PR 45).
+
+### Changed
+- The Go proxy wait asks for one module at a time, root first and then in in-repo dependency order, and backs off from 15s to 1m between polls (PR 48).
+- `gh release create` now runs after the proxy wait, on both release paths. A repo can run tag CI on `release: published` and find every module served. On a proxy timeout the release is still created before the error is reported (PR 48).
+- A dry run prints the order the proxy wait would warm the modules in (PR 48).
+
 ## [v0.2.0] - 2026-11-30
 
 This minor release closes the gaps the November 30 cascade hit in dagbump. It adds `dagbump status` for a weekly view of what needs releasing, and lets an agent that is already running write the release notes itself.
