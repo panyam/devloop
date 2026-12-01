@@ -15,7 +15,8 @@ config change.
   file to get the "has uncommitted changes" warning.
 - Release and apply tests run with `ProxyWait` 0 and never reach proxy.golang.org. A test of
   the proxy wait uses `fakeProxy` in `goproxy_test.go`, which sets `GOPROXY` and shortens
-  `proxyPollInterval`.
+  `proxyPollInterval`. `proxyThenGh` there merges proxy hits and `gh` calls into one event
+  list, for tests that check which came first.
 - PR-mode tests use `newPRFixture` in `pr_test.go`: a bare remote and a fake `gh` whose
   `pr merge` does a real `--no-ff` merge into it. Set the fixture's `Remote` to github.com,
   since the bare path hides the owner.
@@ -30,3 +31,6 @@ config change.
   new step that edits go.mod before tagging is covered by the re-read.
 - The notes prompt is built once in `unitPrompt`. `notes --agent` and `notes --next/--prompt`
   both use it, so a rule added there reaches both modes (issue 30).
+- The proxy wait asks for one module at a time, in `proxyOrder`, and `gh release create` runs
+  after it on both release paths. Parallel first fetches of one repo got one refused and cached
+  for hours (issue 47). Keep a new release step that hits the proxy behind the wait.
