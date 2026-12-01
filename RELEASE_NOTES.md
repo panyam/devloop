@@ -1,5 +1,16 @@
 # Devloop Release Notes
 
+## [v0.3.1] - 2026-12-01
+
+This release lets npm-only apps join a dagbump plan when their package.json is private.
+
+### Added
+- `npm_dev_deps` in `.dagbump.yaml` sets whether devDependencies pull a unit into a plan. Apps default to true and libraries to false (PR 50).
+
+### Fixed
+- An app whose package.json is private now joins a plan through its npm dependencies (issue 49, PR 50).
+- The `plan --write` summary counts only the release units still missing a bump or notes (PR 50).
+
 ## [v0.3.0] - 2026-12-01
 
 This release lets dagbump land its commits through pull requests, report the state of every repo to a pinned issue, and warm the Go proxy without tripping GitHub's rate limits.
