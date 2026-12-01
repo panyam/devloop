@@ -4,23 +4,37 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"sort"
 	"strings"
 	"time"
 
 	"golang.org/x/mod/module"
 )
 
-var proxyPollInterval = 15 * time.Second
+var (
+	proxyPollInterval = 15 * time.Second
+	proxyMaxInterval  = time.Minute
+)
 
-// waitProxy polls the user's Go module proxy for each module@version until
-// it serves the .info file. A dependent's CI that fetches a fresh tag before
-// the proxy has seen it gets a 404 that the proxy then caches for hours, so
-// a release waits here before its dependents move. It reads the user's own
-// GOPROXY and GOPRIVATE/GONOPROXY, not the GOPRIVATE dagbump sets for its
-// steps. A first proxy entry of direct or off, or a private module, needs no
-// wait.
+// waitProxy asks the user's Go module proxy for each module@version in turn
+// and moves to the next only once the proxy serves the current one's .info
+// file. A dependent's CI that fetches a fresh tag before the proxy has seen
+// it gets a 404 that the proxy then caches for hours, so a release waits
+// here before its dependents move. One module at a time keeps a single
+// proxy fetch of the repo in flight: a burst of first requests makes the
+// proxy fetch the repo once per module, GitHub can refuse one of them, and
+// the proxy caches that failure for the one module (issue 47). Callers pass
+// the modules in proxyOrder. The wait between polls of a module starts at
+// proxyPollInterval and doubles up to proxyMaxInterval; wait bounds the
+// whole call. It reads the user's own GOPROXY and GOPRIVATE/GONOPROXY, not
+// the GOPRIVATE dagbump sets for its steps. A first proxy entry of direct or
+// off, or a private module, needs no wait.
 func waitProxy(mods []string, r *Runner, wait time.Duration) error {
-	if r.DryRun || wait <= 0 || len(mods) == 0 {
+	if wait <= 0 || len(mods) == 0 {
+		return nil
+	}
+	if r.DryRun {
+		r.Note("wait for the Go proxy to serve, one at a time: %s", strings.Join(mods, " "))
 		return nil
 	}
 	env, err := run(os.TempDir(), nil, "go", "env", "GOPROXY", "GONOPROXY", "GOPRIVATE")
@@ -33,7 +47,7 @@ func waitProxy(mods []string, r *Runner, wait time.Duration) error {
 		return nil
 	}
 	noProxy := strings.Join([]string{lines[1], lines[2]}, ",")
-	pending := map[string]string{} // module@version -> url
+	var pending, urls []string
 	for _, mv := range mods {
 		path, v, _ := strings.Cut(mv, "@")
 		if module.MatchPrefixPatterns(noProxy, path) {
@@ -47,27 +61,83 @@ func waitProxy(mods []string, r *Runner, wait time.Duration) error {
 		if err != nil {
 			return err
 		}
-		pending[mv] = proxy + "/" + ep + "/@v/" + ev + ".info"
+		pending = append(pending, mv)
+		urls = append(urls, proxy+"/"+ep+"/@v/"+ev+".info")
 	}
 	client := &http.Client{Timeout: 30 * time.Second}
 	deadline := time.Now().Add(wait)
-	for {
-		for _, mv := range sortedKeys(pending) {
-			resp, err := client.Get(pending[mv])
+	for i, mv := range pending {
+		for delay := proxyPollInterval; ; delay = proxyBackoff(delay) {
+			resp, err := client.Get(urls[i])
 			if err == nil {
 				resp.Body.Close()
 				if resp.StatusCode == http.StatusOK {
-					delete(pending, mv)
+					break
 				}
 			}
+			if time.Now().After(deadline) {
+				return fmt.Errorf("%s still does not serve %s after %s", proxy, strings.Join(pending[i:], ", "), wait)
+			}
+			r.Note("waiting for %s to serve %s (%d more after it)", proxy, mv, len(pending)-i-1)
+			time.Sleep(delay)
 		}
-		if len(pending) == 0 {
-			return nil
-		}
-		if time.Now().After(deadline) {
-			return fmt.Errorf("%s still does not serve %s after %s", proxy, strings.Join(sortedKeys(pending), ", "), wait)
-		}
-		r.Note("waiting for %s to serve %s", proxy, strings.Join(sortedKeys(pending), ", "))
-		time.Sleep(proxyPollInterval)
 	}
+	return nil
+}
+
+// proxyBackoff doubles a poll interval, capped at proxyMaxInterval.
+func proxyBackoff(d time.Duration) time.Duration {
+	return min(2*d, proxyMaxInterval)
+}
+
+// proxyOrder sorts the modules so each comes after the in-repo modules it
+// requires, with the root module first among those ready together and the
+// rest by folder. A dependent's first proxy fetch then finds its in-repo
+// requirements already served.
+func proxyOrder(mods []*GoModule) []*GoModule {
+	byPath := map[string]*GoModule{}
+	for _, m := range mods {
+		byPath[m.Path] = m
+	}
+	rest := append([]*GoModule{}, mods...)
+	sort.SliceStable(rest, func(i, j int) bool {
+		if (rest[i].Dir == ".") != (rest[j].Dir == ".") {
+			return rest[i].Dir == "."
+		}
+		return rest[i].Dir < rest[j].Dir
+	})
+	var order []*GoModule
+	done := map[*GoModule]bool{}
+	for len(rest) > 0 {
+		next := -1
+		for i, m := range rest {
+			ready := true
+			for req := range m.Requires {
+				if dep, ok := byPath[req]; ok && dep != m && !done[dep] {
+					ready = false
+					break
+				}
+			}
+			if ready {
+				next = i
+				break
+			}
+		}
+		if next < 0 { // in-repo cycle: take the rest as sorted
+			next = 0
+		}
+		done[rest[next]] = true
+		order = append(order, rest[next])
+		rest = append(rest[:next], rest[next+1:]...)
+	}
+	return order
+}
+
+// proxyMods names each module at v, in proxyOrder.
+func proxyMods(mods []*GoModule, v string) []string {
+	var out []string
+	for _, m := range proxyOrder(mods) {
+		out = append(out, m.Path+"@"+v)
+	}
+	return out
 }

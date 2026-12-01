@@ -133,8 +133,9 @@ Each repo can carry a `.dagbump.yaml` at its root. It says which Go modules and 
 share a version, and how a release runs. With the file present, `dagbump release` runs every
 step itself, and the repo's `make tag`, `tag-push` and `bump-root` targets are no longer needed.
 Without the file, dagbump falls back to those make targets. After the push it still waits for
-the Go proxy to serve each module the targets tagged (step 9 below). Version files other than
-`VERSION` are up to `make bump-root`, since `version_files` lives in the file.
+the Go proxy to serve each module the targets tagged (step 9 below), then creates the GitHub
+release. Version files other than `VERSION` are up to `make bump-root`, since `version_files`
+lives in the file.
 
 `dagbump init <project>` proposes the file from the repo's tags. It puts the modules tagged at
 the latest release, every public package.json, and `VERSION` into one lockstep unit. Review the
@@ -298,12 +299,28 @@ dependency lags, or when nothing is unreleased. With a `.dagbump.yaml` it runs t
 7. Push the branch, then the marker tag alone, then the rest in one push. GitHub raises no push
    event for a push carrying many tags, so the marker tag goes first on its own. In PR mode the
    commits reach the branch through a PR first; see below.
-8. Run `npm publish` when `publish.npm` is direct, then `gh release create`.
+8. Run `npm publish` when `publish.npm` is direct.
 9. Wait, up to `--proxy-wait` (default 10m, 0 skips), until the Go module proxy serves each
-   tagged module's `@v/V.info`. Then run the `post_release` hooks. A dependent's CI that asks
-   the proxy for a tag before the proxy has seen it gets a 404. The proxy can cache that 404
-   for hours. The wait reads your own `GOPROXY` and skips modules matching `GOPRIVATE` or
-   `GONOPROXY`, and it skips the check when the first proxy entry is `direct` or `off`.
+   tagged module's `@v/V.info`. A dependent's CI that asks the proxy for a tag before the proxy
+   has seen it gets a 404. The proxy can cache that 404 for hours. The wait reads your own
+   `GOPROXY` and skips modules matching `GOPRIVATE` or `GONOPROXY`, and it skips the check when
+   the first proxy entry is `direct` or `off`. It asks for one module at a time, root first and
+   then each module after the in-repo modules it requires, and moves on once that module serves.
+   Polls of one module back off from 15s to 1m. Each first request makes the proxy fetch the
+   repo from GitHub. A burst of them can get one refused, and the proxy then caches that failure
+   for that module alone (issue 47).
+10. Run `gh release create`, then the `post_release` hooks. The release comes after the proxy
+    wait, so a workflow on `release: published` starts once every module serves. When the wait
+    times out, dagbump still creates the release and then reports the error.
+
+A repo whose tag CI fetches its own modules through the proxy, such as a vulncheck of each
+module, can run on the release event to stay out of the race:
+
+```yaml
+on:
+  release:
+    types: [published]
+```
 
 ## PR mode
 
