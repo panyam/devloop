@@ -16,6 +16,9 @@ config change.
 - Release and apply tests run with `ProxyWait` 0 and never reach proxy.golang.org. A test of
   the proxy wait uses `fakeProxy` in `goproxy_test.go`, which sets `GOPROXY` and shortens
   `proxyPollInterval`.
+- PR-mode tests use `newPRFixture` in `pr_test.go`: a bare remote and a fake `gh` whose
+  `pr merge` does a real `--no-ff` merge into it. Set the fixture's `Remote` to github.com,
+  since the bare path hides the owner.
 - The package takes about 25s, because every fixture runs real git and go commands.
 
 ## Behaviour worth knowing

@@ -929,9 +929,25 @@ reply format --agent does and saves the plan.`,
 	return c
 }
 
+// prFlags adds --pr and --pr-timeout to c. The returned func gives the
+// PR options, or nil when --pr is off.
+func prFlags(c *cobra.Command) func() *dagbump.PROptions {
+	var on bool
+	var timeout time.Duration
+	c.Flags().BoolVar(&on, "pr", false, "land commits through a PR that merges once its checks pass, then push tags (PR mode)")
+	c.Flags().DurationVar(&timeout, "pr-timeout", dagbump.DefaultPRTimeout, "with --pr, how long to wait for the PR's checks")
+	return func() *dagbump.PROptions {
+		if !on {
+			return nil
+		}
+		return &dagbump.PROptions{Timeout: timeout}
+	}
+}
+
 func applyCmd() *cobra.Command {
 	var dryRun, yes, allowEmpty bool
 	var wait, proxyWait time.Duration
+	var pr func() *dagbump.PROptions
 	c := &cobra.Command{
 		Use:   "apply [plan file]",
 		Short: "Run a plan file: updates and releases, wave by wave",
@@ -971,7 +987,7 @@ Without --dry-run or --yes it only checks the plan and prints the releases.`,
 			if err != nil {
 				return err
 			}
-			return dagbump.Apply(m, pf, dagbump.ApplyOptions{DryRun: dryRun, Wait: wait, ProxyWait: proxyWait, Out: os.Stdout})
+			return dagbump.Apply(m, pf, dagbump.ApplyOptions{DryRun: dryRun, Wait: wait, ProxyWait: proxyWait, PR: pr(), Out: os.Stdout})
 		},
 	}
 	c.Flags().BoolVar(&dryRun, "dry-run", false, "print every step, change nothing")
@@ -979,6 +995,7 @@ Without --dry-run or --yes it only checks the plan and prints the releases.`,
 	c.Flags().BoolVar(&allowEmpty, "allow-empty-notes", false, "release units whose notes are empty")
 	c.Flags().DurationVar(&wait, "wait", 10*time.Minute, "how long update waits for new versions to resolve")
 	c.Flags().DurationVar(&proxyWait, "proxy-wait", 10*time.Minute, "how long a release waits for the Go proxy to serve its new tags (0 skips)")
+	pr = prFlags(c)
 	return c
 }
 
@@ -1086,6 +1103,7 @@ func prepare(arg string, dryRun bool) (*dagbump.Graph, *dagbump.Unit, error) {
 func updateCmd() *cobra.Command {
 	var dryRun bool
 	var opts dagbump.UpdateOptions
+	var pr func() *dagbump.PROptions
 	c := &cobra.Command{
 		Use:   "update [project or unit]",
 		Short: "Move a unit's deps on other units to their latest tags, tidy, build, commit",
@@ -1100,6 +1118,7 @@ argument it updates the repo holding the current folder.`,
 			}
 			r := &dagbump.Runner{DryRun: dryRun, Out: os.Stdout}
 			fmt.Printf("update %s\n", u.Name)
+			opts.PR = pr()
 			subject, err := g.Update(u, r, opts)
 			if err != nil {
 				return err
@@ -1115,12 +1134,14 @@ argument it updates the repo holding the current folder.`,
 	c.Flags().BoolVar(&opts.NoBuild, "no-build", false, "skip the build check")
 	c.Flags().BoolVar(&opts.Push, "push", false, "push the commit (for apps, which have no release step)")
 	c.Flags().DurationVar(&opts.Wait, "wait", 10*time.Minute, "how long to wait for new versions to resolve")
+	pr = prFlags(c)
 	return c
 }
 
 func releaseCmd() *cobra.Command {
 	var dryRun bool
 	var opts dagbump.ReleaseOptions
+	var pr func() *dagbump.PROptions
 	c := &cobra.Command{
 		Use:   "release [project or unit]",
 		Short: "Tag the next version, push, and publish",
@@ -1135,7 +1156,10 @@ With a .dagbump.yaml, dagbump runs the steps:
   4. strip_replaces: commit the tree without in-repo replaces
   5. tag: the marker tag (root, carries the notes), then <dir>/V per module
   6. restore the replaces; post_tag hooks
-  7. push the branch, the marker tag alone, then the rest
+  7. push the branch, the marker tag alone, then the rest. In PR mode (--pr,
+     or pr: true in .dagbump.yaml) the commits go to dagbump/<unit>-<V>
+     instead, through a PR that merges with a merge commit once its checks
+     pass, and only then do the tags go out
   8. npm publish (publish.npm: direct), gh release
   9. wait for the Go proxy to serve each tagged module (--proxy-wait), so a
      dependent's CI does not cache a 404; post_release hooks
@@ -1153,6 +1177,7 @@ proxy after the push.`,
 				return err
 			}
 			r := &dagbump.Runner{DryRun: dryRun, Out: os.Stdout}
+			opts.PR = pr()
 			rp, err := g.Release(u, r, opts)
 			if err != nil {
 				return err
@@ -1174,5 +1199,6 @@ proxy after the push.`,
 	c.Flags().BoolVar(&opts.AllowLagging, "allow-lagging", false, "release even if deps lag their latest tags")
 	c.Flags().BoolVar(&opts.Force, "force", false, "release even with no unreleased commits")
 	c.Flags().DurationVar(&opts.ProxyWait, "proxy-wait", 10*time.Minute, "how long to wait for the Go proxy to serve the new tags (0 skips)")
+	pr = prFlags(c)
 	return c
 }

@@ -169,6 +169,9 @@ type UpdateOptions struct {
 	NoCommit bool
 	NoBuild  bool
 	Push     bool
+	// PR sends the pushed commit through a pull request; see PROptions.
+	// The repo's pr: setting turns it on too.
+	PR *PROptions
 	// Wait is how long to wait for a dependency's new version to show up
 	// on npm or to the go command (a CI publish takes minutes).
 	Wait time.Duration
@@ -267,7 +270,11 @@ func (g *Graph) Update(u *Unit, r *Runner, opts UpdateOptions) (string, error) {
 		return "", err
 	}
 	if opts.Push {
-		if err := r.Step(p.Dir, "git push origin HEAD:"+p.DefaultBranch); err != nil {
+		if pr := prOptionsFor(p, opts.PR); pr != nil {
+			if err := landViaPR(p, r, prBranch(u, ""), subject, subject+"\n\nOpened by `dagbump update`.\n", nil, pr); err != nil {
+				return "", err
+			}
+		} else if err := r.Step(p.Dir, "git push origin HEAD:"+p.DefaultBranch); err != nil {
 			return "", err
 		}
 	}
@@ -433,6 +440,9 @@ type ReleaseOptions struct {
 	// ProxyWait is how long to wait, after the push, for the Go module
 	// proxy to serve each tagged module. Zero skips the wait.
 	ProxyWait time.Duration
+	// PR lands the release commits through a pull request before the tags
+	// go out; see PROptions. The repo's pr: setting turns it on too.
+	PR *PROptions
 }
 
 // ReleasePlan is what Release will tag.
@@ -477,6 +487,9 @@ func (g *Graph) Release(u *Unit, r *Runner, opts ReleaseOptions) (*ReleasePlan, 
 	}
 	r.Env = append(r.Env, "V="+v, "NOTES="+notes)
 	if !p.HasConfig && len(p.Units) == 1 && (hasMakeTarget(p.Dir, "tag") || hasMakeTarget(p.Dir, "bump-root") || hasMakeTarget(p.Dir, "bump-siblings")) {
+		if prOptionsFor(p, opts.PR) != nil {
+			return nil, fmt.Errorf("PR mode needs dagbump to run %s's release steps; add a %s (dagbump init %s --write)", p.Name, RepoConfigFile, p.Name)
+		}
 		return g.releaseMake(u, r, v, notes, opts)
 	}
 	rp, err := selectRelease(u, v, opts)
@@ -855,7 +868,20 @@ func (g *Graph) releaseNative(u *Unit, r *Runner, rp *ReleasePlan, notes string,
 
 	// 7. push: branch, the first tag alone (GitHub raises no push event for
 	// a push carrying many tags), then the rest together.
-	if err := pushTags(p, r, rp.Tags); err != nil {
+	if pr := prOptionsFor(p, opts.PR); pr != nil {
+		body := "Opened by `dagbump release`.\n"
+		if notes != "" {
+			if data, err := os.ReadFile(notes); err == nil {
+				body = string(data)
+			}
+		}
+		if err := landViaPR(p, r, prBranch(u, v), "release: "+u.Name+" "+v, body, rp.Tags, pr); err != nil {
+			return err
+		}
+		if err := pushTagsOnly(p, r, rp.Tags); err != nil {
+			return err
+		}
+	} else if err := pushTags(p, r, rp.Tags); err != nil {
 		return err
 	}
 
@@ -896,6 +922,12 @@ func pushTags(p *Project, r *Runner, tags []string) error {
 	if err := r.Step(p.Dir, "git push origin HEAD:"+p.DefaultBranch); err != nil {
 		return err
 	}
+	return pushTagsOnly(p, r, tags)
+}
+
+// pushTagsOnly pushes the first tag alone (GitHub raises no push event for
+// a push carrying many tags), then the rest together.
+func pushTagsOnly(p *Project, r *Runner, tags []string) error {
 	if len(tags) == 0 {
 		return nil
 	}

@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -25,6 +26,11 @@ type RepoConfig struct {
 	Tools         ToolsConfig   `yaml:"tools,omitempty"`
 	IgnoreCommits []string      `yaml:"ignore_commits,omitempty"`
 	Units         []*UnitConfig `yaml:"units,omitempty"`
+	// PR sends this repo's updates and releases through a pull request
+	// that merges once its checks pass, as if every run passed --pr.
+	PR bool `yaml:"pr,omitempty"`
+	// PRTimeout bounds the wait for a PR's checks. Zero means 30m.
+	PRTimeout time.Duration `yaml:"pr_timeout,omitempty"`
 }
 
 // UnitConfig is one version line: the modules and packages tagged together.
