@@ -176,6 +176,21 @@ func (pf *PlanFile) Save(path string) error {
 // Path is where the plan file lives.
 func (pf *PlanFile) Path() string { return pf.path }
 
+// Unfilled counts the release units that still need a bump (or version) or
+// notes: the work left before apply runs. Skipped and done units don't count.
+func (pf *PlanFile) Unfilled() int {
+	n := 0
+	for _, pu := range pf.Units {
+		if pu.Skip || pu.Action != "release" || pu.Status == "done" {
+			continue
+		}
+		if (pu.Bump == "" && pu.Version == "") || pu.Notes == "" {
+			n++
+		}
+	}
+	return n
+}
+
 // Resolve checks the filled-in fields and works out each release's version.
 // It returns one line per problem.
 func (pf *PlanFile) Resolve(allowEmptyNotes bool) []string {

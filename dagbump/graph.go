@@ -171,7 +171,7 @@ func NewGraph(m *Manifest, projects []*Project) (*Graph, error) {
 						}
 					}
 					e := &Edge{From: u, To: to, Kind: "npm", Module: name, FromDir: n.Dir, Required: d.Spec,
-						Latest: to.NpmLatest(pkg), Propagates: !n.Private && d.Section != "devDependencies"}
+						Latest: to.NpmLatest(pkg), Propagates: npmPropagates(u, n, d.Section)}
 					if localNpmSpec(d.Spec) {
 						e.LocalReplace = d.Spec
 						if e.Propagates || n.Dir != "" {
@@ -227,6 +227,26 @@ func modFile(dir string) string {
 		return "go.mod"
 	}
 	return dir + "/go.mod"
+}
+
+// npmPropagates says whether a release of an npm dependency pulls u into a
+// plan. In a lib only a public package counts, since a private one (an
+// example, a docs site) ships nothing. In an app every package counts,
+// since app package.json files are nearly always private (issue 49).
+// devDependencies follow the repo's npm_dev_deps, which defaults to true
+// for apps and false for libs.
+func npmPropagates(u *Unit, n *NpmPackage, section string) bool {
+	app := u.Kind() == "app"
+	if n.Private && !app {
+		return false
+	}
+	if section != "devDependencies" {
+		return true
+	}
+	if c := u.Project.Config; c != nil && c.NpmDevDeps != nil {
+		return *c.NpmDevDeps
+	}
+	return app
 }
 
 // localNpmSpec is true for a spec that points at a folder, not a registry version.
