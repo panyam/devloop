@@ -3,6 +3,7 @@ package dagbump
 import (
 	"fmt"
 	"io"
+	"os"
 	"sort"
 	"strings"
 )
@@ -106,6 +107,15 @@ func plural(n int, one, many string) string {
 	return fmt.Sprintf("%d %s", n, many)
 }
 
+// next is the command that acts on the report, or "" when nothing needs a
+// release.
+func (s *Status) next() string {
+	if s.Releases == 0 {
+		return ""
+	}
+	return "dagbump plan --changed --write"
+}
+
 func (s *Status) headline() string {
 	return fmt.Sprintf("%s unreleased commits, %s a dependency, and %s. plan --changed would release %s in %s.",
 		plural(len(s.Unreleased), "library has", "libraries have"), plural(len(s.Lagging), "unit lags", "units lag"),
@@ -147,12 +157,18 @@ func (s *Status) WriteText(w io.Writer) {
 	if s.Plan != "" {
 		fmt.Fprintf(w, "\nplan --changed:\n%s", s.Plan)
 	}
+	if n := s.next(); n != "" {
+		fmt.Fprintf(w, "\nNext: %s\n", n)
+	}
 }
 
 // WriteMarkdown writes the report as GitHub markdown, for an issue or a
 // comment. The plan goes in a collapsed details block.
 func (s *Status) WriteMarkdown(w io.Writer) {
 	fmt.Fprintln(w, s.headline())
+	if n := s.next(); n != "" {
+		fmt.Fprintf(w, "\nNext: `%s`\n", n)
+	}
 	if len(s.Unreleased) > 0 {
 		fmt.Fprint(w, "\n### Unreleased\n\n| unit | version | commits | latest |\n|---|---|---|---|\n")
 		for _, u := range s.Unreleased {
@@ -177,3 +193,72 @@ func (s *Status) WriteMarkdown(w io.Writer) {
 }
 
 func mdCell(s string) string { return strings.ReplaceAll(s, "|", `\|`) }
+
+// FetchAll fetches origin's branches and tags into every clone in m, so a
+// status report sees releases made elsewhere and commits not yet pulled. It
+// moves no working tree. A clone that fails to fetch is skipped; its
+// warnings show the stale state.
+func FetchAll(m *Manifest) {
+	for _, spec := range m.Projects {
+		if spec.Skip {
+			continue
+		}
+		_, _ = git(ExpandPath(spec.Path), "fetch", "--tags", "--quiet", "origin")
+	}
+}
+
+// StatusIssueTitle is the title PostStatus looks for, and gives the issue it
+// creates, when the target names no issue number.
+const StatusIssueTitle = "dagbump status"
+
+// PostStatus writes body as the body of a GitHub issue, so one pinned issue
+// shows the latest report. target is "owner/repo#N" for a given issue, or
+// "owner/repo" to reuse the open issue titled StatusIssueTitle, creating
+// and pinning it when there is none. It returns the issue number, or "" for
+// an issue a dry run would create.
+func PostStatus(target, body string, r *Runner) (string, error) {
+	repo, num, _ := strings.Cut(target, "#")
+	if strings.Count(repo, "/") != 1 || strings.HasPrefix(repo, "/") || strings.HasSuffix(repo, "/") {
+		return "", fmt.Errorf("--post wants owner/repo or owner/repo#N, got %q", target)
+	}
+	f, err := os.CreateTemp("", "dagbump-status-*.md")
+	if err != nil {
+		return "", err
+	}
+	defer os.Remove(f.Name())
+	if _, err := f.WriteString(body); err != nil {
+		return "", err
+	}
+	if err := f.Close(); err != nil {
+		return "", err
+	}
+	if num == "" {
+		found, err := findStatusIssue(repo)
+		if err != nil {
+			return "", err
+		}
+		num = found
+	}
+	if num != "" {
+		return num, r.Step(".", fmt.Sprintf("gh issue edit %s -R %s --body-file %s", num, repo, shellQuote(f.Name())))
+	}
+	if err := r.Step(".", fmt.Sprintf("gh issue create -R %s --title %s --body-file %s", repo, shellQuote(StatusIssueTitle), shellQuote(f.Name()))); err != nil {
+		return "", err
+	}
+	if r.DryRun {
+		r.Note("then pin the new issue with gh issue pin")
+		return "", nil
+	}
+	created, err := findStatusIssue(repo)
+	if err != nil || created == "" {
+		return "", fmt.Errorf("created the status issue in %s but could not find it to pin: %v", repo, err)
+	}
+	return created, r.Step(".", fmt.Sprintf("gh issue pin %s -R %s", created, repo))
+}
+
+// findStatusIssue returns the number of repo's open issue titled exactly
+// StatusIssueTitle, or "".
+func findStatusIssue(repo string) (string, error) {
+	return run(".", nil, "gh", "issue", "list", "-R", repo, "--state", "open", "--search", `in:title "`+StatusIssueTitle+`"`,
+		"--json", "number,title", "--jq", `[.[] | select(.title == "`+StatusIssueTitle+`")][0].number // ""`)
+}

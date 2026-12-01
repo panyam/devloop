@@ -297,6 +297,11 @@ func (p *Project) load() error {
 	if p.Dirty {
 		p.Warnings = append(p.Warnings, "has uncommitted changes")
 	}
+	if p.Branch == p.DefaultBranch {
+		if n, err := git(p.Dir, "rev-list", "--count", "HEAD..refs/remotes/origin/"+p.DefaultBranch); err == nil && n != "0" {
+			p.Warnings = append(p.Warnings, fmt.Sprintf("%s commit(s) behind origin/%s", n, p.DefaultBranch))
+		}
+	}
 
 	tagList, err := git(p.Dir, "tag", "-l")
 	if err != nil {
