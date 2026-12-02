@@ -78,6 +78,9 @@ func (g *Graph) Status() (*Status, error) {
 			}
 		}
 	}
+	for _, p := range g.NotLoaded() {
+		s.Warnings = append(s.Warnings, StatusWarning{Project: p.Name, Text: "load error: " + p.LoadErr.Error()})
+	}
 	sort.SliceStable(s.Unreleased, func(i, j int) bool { return len(s.Unreleased[i].Commits) > len(s.Unreleased[j].Commits) })
 
 	plan, err := g.Plan(PlanOptions{Changed: true})

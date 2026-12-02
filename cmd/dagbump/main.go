@@ -567,6 +567,10 @@ Use - for stdout, and --open to open the file once written.`,
 			for _, u := range g.Units {
 				views = append(views, viewUnit(g, u))
 			}
+			for _, p := range g.NotLoaded() {
+				views = append(views, unitView{Name: p.Name, Project: p.Name, Path: dagbump.CompactPath(p.Dir), Remote: p.Remote,
+					Config: p.HasConfig, Error: p.LoadErr.Error()})
+			}
 			sort.Slice(views, func(i, j int) bool { return views[i].Name < views[j].Name })
 			if htmlOut != "" || svgOut != "" {
 				byName := map[string]unitView{}
@@ -775,6 +779,9 @@ dependency update. A plan carried from a --vuln plan scans again.`,
 			plan, err := g.Plan(opts)
 			if err != nil {
 				return err
+			}
+			for _, p := range g.NotLoaded() {
+				fmt.Fprintf(os.Stderr, "! not loaded, left out of the plan: %s: %v\n", p.Name, p.LoadErr)
 			}
 			var pf *dagbump.PlanFile
 			if write || old != nil {
@@ -997,6 +1004,9 @@ Without --dry-run or --yes it only checks the plan and prints the releases.`,
 			w.Flush()
 			if len(pf.NotScanned) > 0 {
 				fmt.Printf("\n! plan --vuln could not scan %d folder(s); see not_scanned in %s\n", len(pf.NotScanned), path)
+			}
+			if len(pf.NotLoaded) > 0 {
+				fmt.Printf("\n! %d project(s) failed to load and are not in the plan; see not_loaded in %s\n", len(pf.NotLoaded), path)
 			}
 			if len(problems) > 0 {
 				return fmt.Errorf("%s is not ready:\n  %s", path, strings.Join(problems, "\n  "))

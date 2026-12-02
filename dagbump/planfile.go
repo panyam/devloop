@@ -31,8 +31,11 @@ type PlanFile struct {
 	// Vuln records plan --vuln, so --carry scans again.
 	Vuln bool `yaml:"vuln,omitempty"`
 	// NotScanned lists the folders plan --vuln could not scan, and why.
-	NotScanned []string    `yaml:"not_scanned,omitempty"`
-	Units      []*PlanUnit `yaml:"units"`
+	NotScanned []string `yaml:"not_scanned,omitempty"`
+	// NotLoaded lists the projects whose clone or .dagbump.yaml failed to
+	// load, and why. The plan leaves them out, so a cascade stops short of them.
+	NotLoaded []string    `yaml:"not_loaded,omitempty"`
+	Units     []*PlanUnit `yaml:"units"`
 
 	path string
 }
@@ -93,6 +96,9 @@ const planHeader = `# dagbump plan: written by "dagbump plan --write", run by "d
 func (g *Graph) NewPlanFile(plan *Plan, seeds []string, changed bool) (*PlanFile, error) {
 	pf := &PlanFile{Format: 1, Created: time.Now().UTC().Format(time.RFC3339), Manifest: CompactPath(g.Manifest.Path()),
 		Seeds: seeds, Changed: changed}
+	for _, p := range g.NotLoaded() {
+		pf.NotLoaded = append(pf.NotLoaded, p.Name+": "+p.LoadErr.Error())
+	}
 	inPlan := map[*Unit]bool{}
 	for _, n := range plan.Nodes {
 		inPlan[n.Unit] = !n.Held

@@ -308,6 +308,19 @@ func (g *Graph) Project(name string) *Project {
 	return nil
 }
 
+// NotLoaded returns the projects whose clone or .dagbump.yaml failed to
+// load, in manifest order. They have no units, so loops over Units never
+// see them; list, status and plan report them from here.
+func (g *Graph) NotLoaded() []*Project {
+	var out []*Project
+	for _, p := range g.Projects {
+		if p.LoadErr != nil && len(p.Units) == 0 {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
 // LaggingDeps returns the edges out of u whose required version is behind
 // the dependency's latest tag.
 func (g *Graph) LaggingDeps(u *Unit, propagatingOnly bool) []*Edge {
