@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
 	"strings"
 )
 
@@ -115,4 +116,26 @@ func equalPath(a, b []string) bool {
 		}
 	}
 	return true
+}
+
+// replaceVersionMatches replaces capture group 1 of every match of re in
+// data with v, and returns the result and the number of groups replaced. A
+// group that held a v-prefixed version keeps the v; any other gets v bare.
+func replaceVersionMatches(data []byte, re *regexp.Regexp, v string) ([]byte, int) {
+	var out []byte
+	last, n := 0, 0
+	for _, m := range re.FindAllSubmatchIndex(data, -1) {
+		s, e := m[2], m[3]
+		if s < 0 {
+			continue
+		}
+		val := strings.TrimPrefix(v, "v")
+		if bytes.HasPrefix(data[s:e], []byte("v")) {
+			val = v
+		}
+		out = append(append(out, data[last:s]...), val...)
+		last = e
+		n++
+	}
+	return append(out, data[last:]...), n
 }

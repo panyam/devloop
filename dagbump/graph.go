@@ -291,6 +291,8 @@ func (g *Graph) Get(name string) (*Unit, error) {
 	}
 	if p := g.Project(name); p != nil && p.MainUnit() != nil {
 		return p.MainUnit(), nil
+	} else if p != nil && p.LoadErr != nil {
+		return nil, fmt.Errorf("%s: %w", p.Name, p.LoadErr)
 	}
 	return nil, fmt.Errorf("no project or unit %q in %s", name, CompactPath(g.Manifest.Path()))
 }
@@ -435,6 +437,9 @@ func (g *Graph) SeedsFor(name string) ([]*Unit, error) {
 		return []*Unit{u}, nil
 	}
 	if p := g.Project(name); p != nil {
+		if p.LoadErr != nil && len(p.Units) == 0 {
+			return nil, fmt.Errorf("%s: %w", p.Name, p.LoadErr)
+		}
 		return p.Units, nil
 	}
 	if u, ok := g.byName[name]; ok {

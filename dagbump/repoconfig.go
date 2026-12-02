@@ -61,8 +61,9 @@ type UnitConfig struct {
 	// Default for the main unit: every non-private package.json; [] for none.
 	Npm PathList `yaml:"npm,omitempty"`
 	// VersionFiles hold the bare version string. Default: VERSION if tracked.
-	// file.json:dotted.key sets that string inside a JSON file instead.
-	VersionFiles []string `yaml:"version_files,omitempty"`
+	// file.json:dotted.key sets that string inside a JSON file instead, and
+	// {file, match} sets the capture group of every match of a regex.
+	VersionFiles []VersionFile `yaml:"version_files,omitempty"`
 	// StripReplaces drops in-repo replace directives from the tagged
 	// modules in the tagged commit, and restores them in the next commit,
 	// so `go install pkg@V` works.
@@ -142,6 +143,11 @@ func LoadRepoConfig(dir string) (*RepoConfig, error) {
 		default:
 			return nil, fmt.Errorf("%s: pin_followers %q must be root, all or none", RepoConfigFile, u.PinFollowers)
 		}
+		for _, f := range u.VersionFiles {
+			if err := f.validate(); err != nil {
+				return nil, fmt.Errorf("%s: version_files: %w", RepoConfigFile, err)
+			}
+		}
 		switch u.Publish.Npm {
 		case "", "direct", "ci", "none":
 		default:
@@ -149,6 +155,62 @@ func LoadRepoConfig(dir string) (*RepoConfig, error) {
 		}
 	}
 	return c, nil
+}
+
+// VersionFile is one version_files entry. In YAML it is either a string
+// (File alone: a plain file, or file.json:dotted.key) or a mapping
+// {file, match}. Match is an RE2 regex with exactly one capture group, and
+// a release replaces that group in every match with the new version.
+type VersionFile struct {
+	File  string `yaml:"file"`
+	Match string `yaml:"match,omitempty"`
+}
+
+// UnmarshalYAML accepts the string form and the {file, match} mapping,
+// and rejects mapping keys other than those two.
+func (f *VersionFile) UnmarshalYAML(n *yaml.Node) error {
+	if n.Kind == yaml.ScalarNode {
+		return n.Decode(&f.File)
+	}
+	if n.Kind != yaml.MappingNode {
+		return fmt.Errorf("line %d: a version_files entry is a string or {file, match}", n.Line)
+	}
+	for i := 0; i < len(n.Content); i += 2 {
+		switch k := n.Content[i].Value; k {
+		case "file", "match":
+		default:
+			return fmt.Errorf("line %d: version_files entry has unknown key %q (want file and match)", n.Content[i].Line, k)
+		}
+	}
+	type plain VersionFile
+	return n.Decode((*plain)(f))
+}
+
+// MarshalYAML writes an entry without Match as a plain string, so configs
+// written before the mapping form round-trip unchanged.
+func (f VersionFile) MarshalYAML() (any, error) {
+	if f.Match == "" {
+		return f.File, nil
+	}
+	type plain VersionFile
+	return plain(f), nil
+}
+
+func (f VersionFile) validate() error {
+	if f.File == "" {
+		return fmt.Errorf("an entry with match `%s` needs a file", f.Match)
+	}
+	if f.Match == "" {
+		return nil
+	}
+	re, err := regexp.Compile(f.Match)
+	if err != nil {
+		return fmt.Errorf("%s: match `%s` does not compile: %w", f.File, f.Match, err)
+	}
+	if re.NumSubexp() != 1 {
+		return fmt.Errorf("%s: match `%s` has %d capture groups, want one capture group around the version", f.File, f.Match, re.NumSubexp())
+	}
+	return nil
 }
 
 // Marshal renders the config as YAML.

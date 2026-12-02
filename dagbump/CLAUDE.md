@@ -44,3 +44,5 @@ config change.
 - pnpm security fixes are overrides dagbump writes (`writePnpmOverrides`), not `pnpm audit
   --fix`, which overrides every advisory, across majors. `Update` commits with `git add -u`, so
   a file a step creates needs its own `git add` (issue 55).
+- A project whose `.dagbump.yaml` fails to load has no units. `Get` and `SeedsFor` return its
+  `LoadErr`, so `release` and `plan` name the config error (issue 39).

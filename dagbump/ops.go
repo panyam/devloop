@@ -7,6 +7,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -779,14 +780,17 @@ func (g *Graph) releaseNative(u *Unit, r *Runner, rp *ReleasePlan, notes string,
 	files := c.VersionFiles
 	if len(files) == 0 {
 		if _, err := git(p.Dir, "ls-files", "--error-unmatch", "VERSION"); err == nil {
-			files = []string{"VERSION"}
+			files = []VersionFile{{File: "VERSION"}}
 		}
 	}
 	jsonFiles := map[string][]byte{}
 	var plain []string
-	for _, f := range files {
-		file, key, ok := strings.Cut(f, ":")
-		if !ok {
+	for _, vf := range files {
+		f := vf.File
+		file, key, isJSON := strings.Cut(f, ":")
+		if vf.Match != "" {
+			file, isJSON = f, false
+		} else if !isJSON {
 			plain = append(plain, f)
 			continue
 		}
@@ -796,6 +800,16 @@ func (g *Graph) releaseNative(u *Unit, r *Runner, rp *ReleasePlan, notes string,
 			if data, err = os.ReadFile(filepath.Join(p.Dir, file)); err != nil {
 				return fmt.Errorf("version_files %s: %w", f, err)
 			}
+		}
+		if vf.Match != "" {
+			var n int
+			data, n = replaceVersionMatches(data, regexp.MustCompile(vf.Match), v)
+			if n == 0 {
+				return fmt.Errorf("version_files %s: match `%s` matches nothing", file, vf.Match)
+			}
+			jsonFiles[file] = data
+			r.Note("set %s (%d matches) to %s", file, n, strings.TrimPrefix(v, "v"))
+			continue
 		}
 		old, err := readJSONString(data, key)
 		if err != nil {
@@ -1246,7 +1260,7 @@ func InferConfig(p *Project, owners []string) (*RepoConfig, []string) {
 		main.Npm = PathList{} // the repo has package.json files, none of them released with it
 	}
 	if _, err := git(p.Dir, "ls-files", "--error-unmatch", "VERSION"); err == nil {
-		main.VersionFiles = []string{"VERSION"}
+		main.VersionFiles = []VersionFile{{File: "VERSION"}}
 	}
 	if _, err := os.Stat(filepath.Join(p.Dir, "scripts", "release-replaces.sh")); err == nil {
 		main.StripReplaces = true

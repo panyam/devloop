@@ -252,7 +252,7 @@ units:
 | `follow` | Untagged go.mod folders (examples, docs) that belong to the unit. Default for the main unit: every module nobody claims |
 | `pin_followers` | Which pins a follower moves at a release: `root` (default), `all` or `none`. Requires at `v0.0.0` or the zero pseudo-version never move |
 | `npm` | package.json folders that get the unit's version. Default for the main unit: every public package.json |
-| `version_files` | Files that hold the bare version. Default: `VERSION` if tracked. A file that had no `v` keeps none. `file.json:dotted.key` sets one string inside a JSON file, such as `docs/content/SiteMetadata.json:version` |
+| `version_files` | Files that hold the bare version. Default: `VERSION` if tracked. A file that had no `v` keeps none. `file.json:dotted.key` sets one string inside a JSON file, such as `docs/content/SiteMetadata.json:version`. `{file: Dockerfile, match: 'ARG VERSION=(\S+)'}` replaces the one capture group in every match of a Go regex. Each match keeps a `v` only if it had one. A pattern that matches nothing stops the release before the tag. `plan` rejects a pattern that does not compile or has other than one group |
 | `versioning` | `lockstep` (default) tags every module each release. `changed` tags the modules changed since their own last tag, plus the unit's modules that require them |
 | `strip_replaces` | Tag a commit without in-repo replaces, then restore them, so `go install pkg@vX` works |
 | `publish.npm` | `direct` (dagbump runs npm publish), `ci` (a workflow publishes on the tag) or `none`. Default: `ci` when a workflow mentions npm publish |
