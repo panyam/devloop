@@ -17,8 +17,8 @@ config change.
   the proxy wait uses `fakeProxy` in `goproxy_test.go`, which sets `GOPROXY` and shortens
   `proxyPollInterval`. `proxyThenGh` there merges proxy hits and `gh` calls into one event
   list, for tests that check which came first.
-- `vuln_test.go` replays captured govulncheck and npm or pnpm audit JSON. `DAGBUMP_GOVULNCHECK`
-  and a fake `npm` on PATH stand in for the scanners.
+- `vuln_test.go` replays captured govulncheck, npm, pnpm and yarn audit JSON. `DAGBUMP_GOVULNCHECK`
+  and a fake `npm` or `yarn` on PATH stand in for the scanners.
 - PR-mode tests use `newPRFixture` in `pr_test.go`: a bare remote and a fake `gh` whose
   `pr merge` does a real `--no-ff` merge into it. Set the fixture's `Remote` to github.com,
   since the bare path hides the owner.
@@ -38,3 +38,6 @@ config change.
   for hours (issue 47). Keep a new release step that hits the proxy behind the wait.
 - `Update` runs the check step (`checkSteps`) after the Go edits and the npm adds, so `check:`
   sees both (issue 25). A new edit step goes before it.
+- `plan --vuln` runs govulncheck through `go run` at `GovulncheckVersion`. An installed binary
+  built with an older Go fails to load a newer standard library. A folder that fails to scan goes
+  into the plan's `not_scanned` list, and the scan goes on (issue 53).

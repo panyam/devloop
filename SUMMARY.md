@@ -163,7 +163,9 @@ dependent repos in dependency order. It reads a manifest of clones, builds the G
 dependency graph, and runs releases through a `dagbump.plan` file. The flow goes from `plan
 --write`, through bump and notes filled by an agent (`notes --agent`, or `notes --next/--set`
 from an agent already running), to `apply`. `dagbump status` reports what is unreleased,
-lagging or dirty across the manifest. User docs are in `cmd/dagbump/README.md`.
+lagging or dirty across the manifest. `plan --vuln` seeds a plan from govulncheck and npm, pnpm
+or yarn audit findings, and `apply` runs a check step after each dependency update. User docs are
+in `cmd/dagbump/README.md`.
 
 ## 8. Progress & Next Steps
 

@@ -17,6 +17,8 @@
 
 ## Test Instructions
 - Run tests with `make test`. CI (`.github/workflows/test.yml`) runs the same target on Linux.
+- CI runs only for PRs into main and pushes to main. A PR stacked on another branch gets no run
+  until it is retargeted to main, so retarget it before merging (PR 52).
 - CI runs on Linux, where `sh` is dash and file watching uses inotify. Shell syntax, process
   handling and watcher timing can pass on macOS and fail there (PR 14). To reproduce a Linux-only
   failure, run the tests in a `golang:1.26` container as a non-root user with no git config.
