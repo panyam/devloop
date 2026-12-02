@@ -34,3 +34,5 @@ config change.
 - The proxy wait asks for one module at a time, in `proxyOrder`, and `gh release create` runs
   after it on both release paths. Parallel first fetches of one repo got one refused and cached
   for hours (issue 47). Keep a new release step that hits the proxy behind the wait.
+- `Update` runs the check step (`checkSteps`) after the Go edits and the npm adds, so `check:`
+  sees both (issue 25). A new edit step goes before it.

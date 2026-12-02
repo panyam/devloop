@@ -54,6 +54,8 @@ type NpmPackage struct {
 	LockDir string
 	// PolicyErr is set when the manifest enforces another tool.
 	PolicyErr string
+	// Scripts is package.json's scripts; the check step runs build and test.
+	Scripts map[string]string
 }
 
 // Commit is one unreleased commit.
@@ -592,6 +594,7 @@ func (p *Project) loadNpm(rel string) error {
 		DevDependencies  map[string]string `json:"devDependencies"`
 		PeerDependencies map[string]string `json:"peerDependencies"`
 		PackageManager   string            `json:"packageManager"`
+		Scripts          map[string]string `json:"scripts"`
 	}
 	if err := json.Unmarshal(data, &pj); err != nil {
 		return fmt.Errorf("%s: %w", rel, err)
@@ -600,7 +603,7 @@ func (p *Project) loadNpm(rel string) error {
 	if dir == "." {
 		dir = ""
 	}
-	n := &NpmPackage{Dir: dir, Name: pj.Name, Version: pj.Version, Private: pj.Private || pj.Name == "", Deps: map[string]NpmDep{}}
+	n := &NpmPackage{Dir: dir, Name: pj.Name, Version: pj.Version, Private: pj.Private || pj.Name == "", Deps: map[string]NpmDep{}, Scripts: pj.Scripts}
 	for section, deps := range map[string]map[string]string{
 		"peerDependencies": pj.PeerDependencies, "devDependencies": pj.DevDependencies, "dependencies": pj.Dependencies,
 	} {

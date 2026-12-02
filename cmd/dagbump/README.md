@@ -194,7 +194,7 @@ units:
 | `publish.github_release` | Default true |
 | `notes.changelog`, `notes.file` | Where notes land. Default: `CHANGELOG.md` if present, `docs/releases/{V}.md` if that folder exists. `none` turns one off |
 | `hooks.pre_tag`, `post_tag`, `post_release` | Shell commands run in the repo root with `V` and `NOTES` set |
-| `check` | Runs after a dependency update in place of `go build ./...` |
+| `check` | Runs once after a dependency update, in place of the default check step. See [The check step](#the-check-step) |
 | `pr`, `pr_timeout` | `pr: true` runs this repo in PR mode on every `apply`, `release` and `update --push`; see [PR mode](#pr-mode). `pr_timeout` bounds the wait for checks. Default 30m |
 | `tools.npm` | Top level only. This repo's npm tool: `npm`, `pnpm` or `yarn`. Overrides detection and the manifest's enforced choice |
 | `kind`, `ignore_commits` | Top level only. Same meaning as in the manifest |
@@ -227,9 +227,9 @@ module of the unit that requires it. The unit's other modules keep their version
 | `status [--markdown] [--fetch] [--post owner/repo[#N]]` | What needs attention: libraries with unreleased commits, units lagging a dependency, clone warnings (including clones behind origin), and what `plan --changed` would release. `--markdown` prints it for a GitHub issue. `--fetch` fetches every clone first. `--post` writes the report to an issue; see [Status report](#status-report) |
 | `plan <seeds> \| --changed [--exclude x] [--write] [--carry old]` | The seeds plus everything downstream, in waves, with an action each. A project name seeds all its units. `--write` saves `dagbump.plan` |
 | `notes [plan] --agent cmd` | Fill bump and notes in the plan file through an agent |
-| `apply [plan] [--dry-run \| --yes] [--proxy-wait 10m]` | Check the plan file, then run it wave by wave |
+| `apply [plan] [--dry-run \| --yes] [--proxy-wait 10m] [--check-level test\|build]` | Check the plan file, then run it wave by wave |
 | `context <name>` | Commits, merges, diffstat and pending updates since the last tag, for writing notes |
-| `update [name] [--push] [--wait 10m]` | Move deps on other units to their latest tags, tidy, build, commit. Waits for CI-published versions to appear |
+| `update [name] [--push] [--wait 10m] [--check-level test\|build]` | Move deps on other units to their latest tags, tidy, check, commit. Waits for CI-published versions to appear |
 | `release [name] --version vX \| --bump b [--notes f] [--only dirs]` | Tag, push, publish |
 
 Every command takes `--json`, and `update` and `release` take `--dry-run`. `init`, `context`,
@@ -287,6 +287,27 @@ The login shell (`zsh -lc`) picks up `$DAGBUMP_MANIFEST` and the `gh` login.
   `pnpm-workspace.yaml`, when the file keeps that list. Without that entry pnpm refuses a version
   published minutes ago.
 - `plan` reads live state. Rerun it after each release to see what is left.
+
+### The check step
+
+`update` and `apply` check a dependency update before they commit it. The check runs after every
+edit: the Go requires, `go mod tidy`, and the npm adds. So it sees the new versions on both sides
+(issue 25).
+
+| Level | Go module that changed | npm package that changed |
+|---|---|---|
+| `test` (default) | `go vet ./...`, then `go test ./...` | its `build` script, then its `test` script |
+| `build` | `go build ./...` | its `build` script |
+
+- npm scripts run through the package's tool, such as `pnpm run build`. A package without the
+  script skips it. So does the placeholder test script that `npm init` writes.
+- The check runs with `CI=true`, so test runners like vitest and jest run once instead of
+  watching.
+- A repo's `check:` in `.dagbump.yaml` replaces all of this. It runs once, from the repo root.
+  Set it when the tests need a database or Docker, or pass `--check-level build`.
+- `--no-build` on `update` skips the check.
+- With a local replace or `link:`, the check builds against the local clone. `plan` warns that
+  the check proves nothing about the release.
 
 ## Release steps
 

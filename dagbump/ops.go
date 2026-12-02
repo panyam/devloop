@@ -167,8 +167,11 @@ func (g *Graph) goEnv() []string {
 // UpdateOptions controls Update.
 type UpdateOptions struct {
 	NoCommit bool
-	NoBuild  bool
-	Push     bool
+	// NoBuild skips the check step.
+	NoBuild bool
+	// CheckLevel is "test" (the default when empty) or "build"; see checkSteps.
+	CheckLevel string
+	Push       bool
 	// PR sends the pushed commit through a pull request; see PROptions.
 	// The repo's pr: setting turns it on too.
 	PR *PROptions
@@ -238,24 +241,28 @@ func (g *Graph) Update(u *Unit, r *Runner, opts UpdateOptions) (string, error) {
 		} else if err := tidy(p, r, touched); err != nil {
 			return "", err
 		}
-		if !opts.NoBuild {
-			if u.Config.Check != "" {
-				if err := r.Step(p.Dir, u.Config.Check); err != nil {
-					return "", err
-				}
-			} else {
-				for _, dir := range sortedKeys(touched) {
-					if err := r.Step(filepath.Join(p.Dir, dir), buildCheckCmd); err != nil {
-						return "", err
-					}
-				}
-			}
-		}
 	}
+	npmTouched := map[string]bool{}
 	for _, c := range npmCmds {
 		if err := r.Step(filepath.Join(p.Dir, c[0]), c[1]); err != nil {
 			return "", err
 		}
+		npmTouched[c[0]] = true
+	}
+	if !opts.NoBuild {
+		steps, err := checkSteps(u, touched, npmTouched, opts.CheckLevel)
+		if err != nil {
+			return "", err
+		}
+		saved := r.Env
+		r.Env = append(append([]string{}, r.Env...), "CI=true")
+		for _, s := range steps {
+			if err := r.Step(filepath.Join(p.Dir, s[0]), s[1]); err != nil {
+				r.Env = saved
+				return "", err
+			}
+		}
+		r.Env = saved
 	}
 
 	var parts []string
@@ -279,6 +286,56 @@ func (g *Graph) Update(u *Unit, r *Runner, opts UpdateOptions) (string, error) {
 		}
 	}
 	return subject, nil
+}
+
+// checkSteps returns the commands (dir, shell) that test a dependency
+// update before it is committed. They run after every edit, Go and npm, so
+// they see the new versions (issue 25). A repo's check: replaces them all.
+// Otherwise each touched Go module gets vet and test, and each touched npm
+// package gets its build script and then its test script, when it has them.
+// At level "build", Go gets go build and npm gets only its build script.
+func checkSteps(u *Unit, goDirs, npmDirs map[string]bool, level string) ([][2]string, error) {
+	switch level {
+	case "", "test", "build":
+	default:
+		return nil, fmt.Errorf("check level %q: want build or test", level)
+	}
+	if len(goDirs) == 0 && len(npmDirs) == 0 {
+		return nil, nil
+	}
+	if u.Config.Check != "" {
+		return [][2]string{{"", u.Config.Check}}, nil
+	}
+	var steps [][2]string
+	for _, dir := range sortedKeys(goDirs) {
+		if level == "build" {
+			steps = append(steps, [2]string{dir, buildCheckCmd})
+		} else {
+			steps = append(steps, [2]string{dir, "go vet ./..."}, [2]string{dir, "go test ./..."})
+		}
+	}
+	for _, dir := range sortedKeys(npmDirs) {
+		var pkg *NpmPackage
+		for _, n := range u.Npm {
+			if n.Dir == dir {
+				pkg = n
+			}
+		}
+		if pkg == nil {
+			continue
+		}
+		scripts := []string{"build", "test"}
+		if level == "build" {
+			scripts = scripts[:1]
+		}
+		for _, name := range scripts {
+			// npm init writes a test script that only fails.
+			if sc := pkg.Scripts[name]; sc != "" && !strings.Contains(sc, "no test specified") {
+				steps = append(steps, [2]string{dir, pkg.Manager + " run " + name})
+			}
+		}
+	}
+	return steps, nil
 }
 
 // waitAvailable polls until every target version resolves: go list -m for
