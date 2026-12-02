@@ -28,7 +28,12 @@ type Manifest struct {
 	// right after tagging).
 	IgnoreCommits []string `yaml:"ignore_commits,omitempty"`
 	// Tools sets the default per-ecosystem tool and whether to enforce it.
-	Tools    ToolsConfig    `yaml:"tools,omitempty"`
+	Tools ToolsConfig `yaml:"tools,omitempty"`
+	// ReleaseWindows are the times apply and release may run. None means
+	// any time.
+	ReleaseWindows []ReleaseWindow `yaml:"release_windows,omitempty"`
+	// Freeze lists units that apply and release refuse until a date.
+	Freeze   []Freeze       `yaml:"freeze,omitempty"`
 	Projects []*ProjectSpec `yaml:"projects"`
 
 	path   string
@@ -101,6 +106,16 @@ func LoadManifest(path string) (*Manifest, error) {
 	m.exists = true
 	if err := m.Tools.validate(path); err != nil {
 		return nil, err
+	}
+	for _, w := range m.ReleaseWindows {
+		if err := w.validate(); err != nil {
+			return nil, fmt.Errorf("%s: %w", path, err)
+		}
+	}
+	for _, f := range m.Freeze {
+		if err := f.validate(); err != nil {
+			return nil, fmt.Errorf("%s: %w", path, err)
+		}
 	}
 	seen := map[string]bool{}
 	for _, p := range m.Projects {
