@@ -221,8 +221,8 @@ func TestInferConfig(t *testing.T) {
 	if !strings.Contains(string(data), "npm: []") {
 		t.Errorf("marshalled config lost npm: []:\n%s", data)
 	}
-	if got := strings.Join(cfg.VersionFiles, " "); got != "VERSION" {
-		t.Errorf("version_files = %q", got)
+	if got := cfg.VersionFiles; len(got) != 1 || got[0] != (VersionFile{File: "VERSION"}) {
+		t.Errorf("version_files = %v", got)
 	}
 }
 
