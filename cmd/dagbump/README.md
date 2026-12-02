@@ -196,6 +196,31 @@ goes on.
 `apply --max-releases N` stops before the next release once N units released in this run. App
 updates don't count. A rerun goes on, so a large cascade can go out a few units at a time.
 
+### Credentials and private registries
+
+dagbump runs git, gh, go and npm as you would, so each one finds its credentials the usual way.
+
+- **git** fetch and push use your git credential helpers or ssh keys.
+- **gh** uses its own login. For a host that needs a different identity, such as a GitHub App
+  or a GitHub Enterprise Server, give the manifest a `token_cmd` for that host:
+
+  ```yaml
+  hosts:
+    github.com:
+      token_cmd: your-app-token-helper   # any command that prints a token
+    ghe.example.com:
+      token_cmd: op read op://ci/ghe/token
+  ```
+
+  dagbump runs a host's `token_cmd` once per run, the first time a repo on that host calls gh,
+  and never prints the token. gh gets it as `GH_TOKEN` for github.com and `*.ghe.com`, and as
+  `GH_ENTERPRISE_TOKEN` with `GH_HOST` for any other host. `status --post` uses gh's own login.
+- **The Go proxy wait** reads `GOPROXY`, `GONOPROXY` and `GOPRIVATE` from `go env`, so a private
+  proxy such as Athens or Artifactory works. Credentials come from `$NETRC` or `~/.netrc`, the
+  file the go command reads, or from a `user:pass@` in the `GOPROXY` URL. A 401 or 403 stops
+  the wait at once.
+- **npm** `view` and `publish` read `.npmrc`: scoped registries, `registry=` and `_authToken`.
+
 ### Tools
 
 Each npm package gets one tool, npm, pnpm or yarn, chosen in this order:

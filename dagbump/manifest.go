@@ -33,8 +33,10 @@ type Manifest struct {
 	// any time.
 	ReleaseWindows []ReleaseWindow `yaml:"release_windows,omitempty"`
 	// Freeze lists units that apply and release refuse until a date.
-	Freeze   []Freeze       `yaml:"freeze,omitempty"`
-	Projects []*ProjectSpec `yaml:"projects"`
+	Freeze []Freeze `yaml:"freeze,omitempty"`
+	// Hosts holds credentials per git host, keyed by host name.
+	Hosts    map[string]HostConfig `yaml:"hosts,omitempty"`
+	Projects []*ProjectSpec        `yaml:"projects"`
 
 	path   string
 	exists bool
@@ -110,6 +112,11 @@ func LoadManifest(path string) (*Manifest, error) {
 	for _, w := range m.ReleaseWindows {
 		if err := w.validate(); err != nil {
 			return nil, fmt.Errorf("%s: %w", path, err)
+		}
+	}
+	for _, h := range sortedKeys(m.Hosts) {
+		if strings.TrimSpace(m.Hosts[h].TokenCmd) == "" {
+			return nil, fmt.Errorf("%s: hosts.%s needs a token_cmd", path, h)
 		}
 	}
 	for _, f := range m.Freeze {

@@ -88,6 +88,7 @@ type Project struct {
 	locks     map[string]*npmLock
 	tools     ToolsConfig // the manifest's
 	npmViaCI  bool
+	hosts     map[string]HostConfig
 	ignore    []*regexp.Regexp
 	unitOfDir map[string]*Unit
 }
@@ -269,9 +270,9 @@ var majorDirRe = regexp.MustCompile(`^v[0-9]+$`)
 // LoadProject reads a project's clone: git state, tags, go.mod and
 // package.json files, and its .dagbump.yaml. Errors are kept on the project
 // so one broken clone does not stop the rest of the graph from loading.
-func LoadProject(spec *ProjectSpec, ignore []*regexp.Regexp, tools ToolsConfig) *Project {
+func LoadProject(spec *ProjectSpec, ignore []*regexp.Regexp, tools ToolsConfig, hosts map[string]HostConfig) *Project {
 	p := &Project{Spec: spec, Name: spec.Name, Dir: ExpandPath(spec.Path), tags: map[string][]string{}, tagSet: map[string]bool{},
-		ignore: ignore, tools: tools}
+		ignore: ignore, tools: tools, hosts: hosts}
 	if err := p.load(); err != nil {
 		p.LoadErr = err
 	}
