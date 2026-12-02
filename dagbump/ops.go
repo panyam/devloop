@@ -321,7 +321,7 @@ func (g *Graph) Update(u *Unit, r *Runner, opts UpdateOptions) (string, error) {
 	for _, f := range added {
 		add += " && git add -- " + shellQuote(f)
 	}
-	if err := r.Step(p.Dir, add+" && git diff --cached --quiet || git commit -q -m "+shellQuote(subject)); err != nil {
+	if err := r.Step(p.Dir, add+" && git diff --cached --quiet || "+gitCommit(p)+" -q -m "+shellQuote(subject)); err != nil {
 		return "", err
 	}
 	if opts.Push {
@@ -913,7 +913,7 @@ func (g *Graph) releaseNative(u *Unit, r *Runner, rp *ReleasePlan, notes string,
 			return err
 		}
 	}
-	if err := r.Step(p.Dir, "git add -u && git diff --cached --quiet || git commit -q -m "+shellQuote("release: "+v)); err != nil {
+	if err := r.Step(p.Dir, "git add -u && git diff --cached --quiet || "+gitCommit(p)+" -q -m "+shellQuote("release: "+v)); err != nil {
 		return err
 	}
 
@@ -950,7 +950,7 @@ func (g *Graph) releaseNative(u *Unit, r *Runner, rp *ReleasePlan, notes string,
 			}
 		}
 		if stripped {
-			if err := r.Step(p.Dir, "git commit -q -a -m "+shellQuote(stripSubject+v)); err != nil {
+			if err := r.Step(p.Dir, gitCommit(p)+" -q -a -m "+shellQuote(stripSubject+v)); err != nil {
 				return err
 			}
 		}
@@ -958,9 +958,9 @@ func (g *Graph) releaseNative(u *Unit, r *Runner, rp *ReleasePlan, notes string,
 
 	// 5. tags: the first carries the notes
 	for i, t := range rp.Tags {
-		cmd := fmt.Sprintf("git tag -a %s -m %s", t, t)
+		cmd := fmt.Sprintf("%s %s -m %s", gitTag(p), t, t)
 		if i == 0 && notes != "" {
-			cmd = fmt.Sprintf("git tag -a %s -F %s", t, shellQuote(notes))
+			cmd = fmt.Sprintf("%s %s -F %s", gitTag(p), t, shellQuote(notes))
 		}
 		if err := r.Step(p.Dir, cmd); err != nil {
 			return err
@@ -969,7 +969,7 @@ func (g *Graph) releaseNative(u *Unit, r *Runner, rp *ReleasePlan, notes string,
 
 	// 6. restore the replaces on the branch
 	if stripped {
-		if err := r.Step(p.Dir, `git checkout HEAD^ -- $(git diff --name-only HEAD^ HEAD -- '*go.mod') && git commit -q -m `+
+		if err := r.Step(p.Dir, `git checkout HEAD^ -- $(git diff --name-only HEAD^ HEAD -- '*go.mod') && `+gitCommit(p)+` -q -m `+
 			shellQuote("release: restore in-repo replaces after "+v)); err != nil {
 			return err
 		}
@@ -1007,7 +1007,7 @@ func (g *Graph) releaseNative(u *Unit, r *Runner, rp *ReleasePlan, notes string,
 	switch u.NpmPublish() {
 	case "direct":
 		for _, n := range npmOrder(rp.Npm) {
-			if err := r.Step(filepath.Join(p.Dir, n.Dir), npmPublishCmd(n.Manager)); err != nil {
+			if err := r.Step(filepath.Join(p.Dir, n.Dir), npmPublishCmd(n.Manager, u.Config.Publish.NpmProvenance)); err != nil {
 				return err
 			}
 		}
@@ -1329,4 +1329,20 @@ func sortedKeys[V any](m map[string]V) []string {
 // replace supplies such a module, so a release leaves the require alone.
 func placeholderVersion(v string) bool {
 	return v == "v0.0.0" || v == "v0.0.0-00010101000000-000000000000"
+}
+
+// gitCommit is the commit command for p, signed when its config says so.
+func gitCommit(p *Project) string {
+	if p.Config != nil && p.Config.Signing.Commits {
+		return "git commit -S"
+	}
+	return "git commit"
+}
+
+// gitTag makes an annotated tag in p, signed when its config says so.
+func gitTag(p *Project) string {
+	if p.Config != nil && p.Config.Signing.Tags {
+		return "git tag -s"
+	}
+	return "git tag -a"
 }

@@ -117,6 +117,9 @@ func (g *Graph) NewPlanFile(plan *Plan, seeds []string, changed bool) (*PlanFile
 		}
 		pu.Head = head
 		pu.Presets = presetHashes(p)
+		if w := provenanceWarning(u); w != "" {
+			pu.Warnings = append(append([]string{}, pu.Warnings...), w)
+		}
 		if f := g.Manifest.Frozen(u.Name, p.Name, time.Now()); f != nil {
 			pu.Warnings = append(append([]string{}, pu.Warnings...), strings.TrimSpace(fmt.Sprintf("frozen until %s %s", f.Until, f.Reason)))
 		}
@@ -818,4 +821,22 @@ func unionKeys(a, b map[string]string) map[string]bool {
 		out[k] = true
 	}
 	return out
+}
+
+// provenanceWarning says when publish.npm_provenance cannot work as set:
+// npm only signs provenance from a CI run with OIDC, and with publish.npm: ci
+// the workflow runs npm publish, not dagbump.
+func provenanceWarning(u *Unit) string {
+	if !u.Config.Publish.NpmProvenance {
+		return ""
+	}
+	switch u.NpmPublish() {
+	case "direct":
+		if os.Getenv("GITHUB_ACTIONS") != "true" {
+			return "npm_provenance: npm publish --provenance needs a CI run with OIDC; it fails when apply runs here"
+		}
+	case "ci":
+		return "npm_provenance: a workflow publishes this unit; add --provenance to the workflow's npm publish"
+	}
+	return ""
 }

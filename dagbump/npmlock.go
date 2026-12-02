@@ -39,11 +39,15 @@ func findLock(repoDir, pkgDir string) (manager, lockDir string) {
 // npmPublishCmd publishes the package in the current folder. pnpm publish
 // rewrites workspace: specs; yarn v1's publish prompts for a version, so
 // yarn packages go through npm.
-func npmPublishCmd(manager string) string {
+func npmPublishCmd(manager string, provenance bool) string {
+	cmd := "npm publish"
 	if manager == "pnpm" {
-		return "pnpm publish"
+		cmd = "pnpm publish"
 	}
-	return "npm publish"
+	if provenance {
+		cmd += " --provenance"
+	}
+	return cmd
 }
 
 var pkgVersionRe = regexp.MustCompile(`("version"\s*:\s*")[^"]*(")`)
