@@ -711,9 +711,9 @@ type planNodeView struct {
 }
 
 func planCmd() *cobra.Command {
-	var changed, write bool
+	var changed, write, vuln bool
 	var exclude []string
-	var out, carry string
+	var out, carry, severity string
 	c := &cobra.Command{
 		Use:   "plan [projects or units...]",
 		Short: "Which units need a release, and in what order",
@@ -730,7 +730,12 @@ dagbump apply then runs it.
 --carry <old plan> keeps bump, version, notes, only and skip from an earlier
 plan for each unit still at the same version whose commits include all the
 old plan saw. New commits become a warning on the unit. Units the old plan
-skipped stay skipped, and their dependents do not wait on them.`,
+skipped stay skipped, and their dependents do not wait on them.
+
+--vuln runs govulncheck in every Go module and npm or pnpm audit in every npm
+lockfile folder of the manifest, and seeds the units that can fix a finding.
+Each gets a security: list in the plan file, and apply fixes it in the unit's
+dependency update. A plan carried from a --vuln plan scans again.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			g, err := loadGraph()
 			if err != nil {
@@ -747,15 +752,26 @@ skipped stay skipped, and their dependents do not wait on them.`,
 				}
 				opts.Seeds = append(opts.Seeds, us...)
 			}
-			if len(opts.Seeds) == 0 && !changed {
-				return fmt.Errorf("name the projects to start from, or pass --changed")
-			}
 			var old *dagbump.PlanFile
 			if carry != "" {
 				if old, err = dagbump.LoadPlanFile(dagbump.PlanPath(carry)); err != nil {
 					return err
 				}
 				opts.Hold = old.Held(g)
+				vuln = vuln || old.Vuln
+			}
+			if len(opts.Seeds) == 0 && !changed && !vuln {
+				return fmt.Errorf("name the projects to start from, or pass --changed or --vuln")
+			}
+			if vuln {
+				var failed []string
+				if opts.Security, failed, err = g.ScanVulns(dagbump.VulnOptions{MinSeverity: severity, Out: os.Stderr}); err != nil {
+					return err
+				}
+				for _, f := range failed {
+					fmt.Fprintf(os.Stderr, "! not scanned: %s\n", f)
+				}
+				fmt.Fprintf(os.Stderr, "%d unit(s) can fix a finding; %d folder(s) not scanned\n", len(opts.Security), len(failed))
 			}
 			plan, err := g.Plan(opts)
 			if err != nil {
@@ -766,6 +782,7 @@ skipped stay skipped, and their dependents do not wait on them.`,
 				if pf, err = g.NewPlanFile(plan, args, changed); err != nil {
 					return err
 				}
+				pf.Vuln = vuln
 			}
 			if old != nil {
 				for _, msg := range pf.CarryFrom(old, old.Path()) {
@@ -835,6 +852,8 @@ skipped stay skipped, and their dependents do not wait on them.`,
 	c.Flags().BoolVar(&write, "write", false, "save the plan file for notes and apply")
 	c.Flags().StringVar(&out, "out", "", "plan file path (default ./dagbump.plan)")
 	c.Flags().StringVar(&carry, "carry", "", "keep bump, notes and skip from this earlier plan file where its units have not moved on")
+	c.Flags().BoolVar(&vuln, "vuln", false, "seed with every unit that can fix a govulncheck or npm audit finding")
+	c.Flags().StringVar(&severity, "vuln-severity", "moderate", "lowest npm advisory severity --vuln acts on: low, moderate, high or critical")
 	return c
 }
 

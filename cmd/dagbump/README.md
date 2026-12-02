@@ -77,6 +77,50 @@ in the `release: V` commit. The notes also become the marker tag's annotation an
 release body. Set `notes: {changelog: ..., file: ...}` in `.dagbump.yaml` to choose other
 paths, or `none` to turn one off.
 
+### Security releases
+
+`dagbump plan --vuln` seeds a plan from vulnerability findings (issue 41). It scans every unit
+in the manifest:
+
+- Go: `govulncheck` in each module the unit tags. dagbump runs it as
+  `go run golang.org/x/vuln/cmd/govulncheck@v1.10.0`, so it builds with the Go on PATH.
+  `DAGBUMP_GOVULNCHECK` replaces the command.
+- npm: `npm audit --omit=dev` or `pnpm audit --prod` in each lockfile folder. Private packages in
+  a lib are skipped, as in a plan. yarn is not supported yet.
+
+It keeps the findings a unit can fix:
+
+- A Go finding counts only when the code calls the vulnerable function. It goes to the unit
+  that reaches that function without passing through another manifest module. When the path
+  runs through one of your libraries, that library fixes it, and the cascade carries the fix down.
+- A standard library finding seeds apps only. A lib's `toolchain` line doesn't change the Go
+  its users build with, so for a lib the scan prints a note to upgrade your Go instead.
+- An npm advisory counts at `--vuln-severity` or above, moderate by default, and only when
+  the fix is not a major bump.
+
+Each unit with a finding joins the plan as a seed and gets a `security:` list:
+
+```yaml
+security:
+  - id: GO-2021-0113
+    kind: go
+    dir: ""
+    module: golang.org/x/text
+    version: v0.3.5
+    fixed: v0.3.7
+```
+
+`apply` fixes them in the unit's dependency update, before the check step:
+
+- Go: `go get <module>@<fixed>`, with the highest fixed version any finding needs. A standard
+  library finding runs `go get toolchain@go<fixed>`.
+- npm: `npm audit fix --omit=dev`, or `pnpm audit --fix --prod && pnpm install`.
+
+The commit reads `deps: fix GO-2021-0113, ...`. Within a wave, units with findings run first.
+The notes prompt asks for a Security section listing each advisory. A folder that fails to scan
+prints `! not scanned:` and the rest of the scan goes on. `--carry` from a `--vuln` plan scans
+again.
+
 ## The manifest
 
 The manifest lists the projects, one clone each. dagbump reads `--manifest`, else
@@ -225,7 +269,7 @@ module of the unit that requires it. The unit's other modules keep their version
 | `list [--pretty] [--html f] [--svg f] [--open]` | Version, unreleased commits, lagging deps and warnings per project. `--pretty` draws a boxed table and wraps the notes inside their cell. `--html` writes a self-contained page with the DAG in waves and a sortable table. Hover a unit to trace its deps, click it for its commits and lagging deps. `--svg` writes the graph alone |
 | `graph [--dot]` | The whole DAG in release waves |
 | `status [--markdown] [--fetch] [--post owner/repo[#N]]` | What needs attention: libraries with unreleased commits, units lagging a dependency, clone warnings (including clones behind origin), and what `plan --changed` would release. `--markdown` prints it for a GitHub issue. `--fetch` fetches every clone first. `--post` writes the report to an issue; see [Status report](#status-report) |
-| `plan <seeds> \| --changed [--exclude x] [--write] [--carry old]` | The seeds plus everything downstream, in waves, with an action each. A project name seeds all its units. `--write` saves `dagbump.plan` |
+| `plan <seeds> \| --changed \| --vuln [--exclude x] [--write] [--carry old]` | The seeds plus everything downstream, in waves, with an action each. A project name seeds all its units. `--write` saves `dagbump.plan` |
 | `notes [plan] --agent cmd` | Fill bump and notes in the plan file through an agent |
 | `apply [plan] [--dry-run \| --yes] [--proxy-wait 10m] [--check-level test\|build]` | Check the plan file, then run it wave by wave |
 | `context <name>` | Commits, merges, diffstat and pending updates since the last tag, for writing notes |

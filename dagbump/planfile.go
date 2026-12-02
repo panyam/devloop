@@ -23,12 +23,14 @@ const DefaultPlanFile = "dagbump.plan"
 // PlanFile is the hand-off between dagbump plan, whoever writes the notes,
 // and dagbump apply.
 type PlanFile struct {
-	Format   int         `yaml:"dagbump_plan"`
-	Created  string      `yaml:"created"`
-	Manifest string      `yaml:"manifest"`
-	Seeds    []string    `yaml:"seeds,omitempty"`
-	Changed  bool        `yaml:"changed,omitempty"`
-	Units    []*PlanUnit `yaml:"units"`
+	Format   int      `yaml:"dagbump_plan"`
+	Created  string   `yaml:"created"`
+	Manifest string   `yaml:"manifest"`
+	Seeds    []string `yaml:"seeds,omitempty"`
+	Changed  bool     `yaml:"changed,omitempty"`
+	// Vuln records plan --vuln, so --carry scans again.
+	Vuln  bool        `yaml:"vuln,omitempty"`
+	Units []*PlanUnit `yaml:"units"`
 
 	path string
 }
@@ -52,6 +54,8 @@ type PlanUnit struct {
 	Changed    []string `yaml:"changed_dirs,omitempty"`
 	DiffStat   string   `yaml:"diffstat,omitempty"`
 	Warnings   []string `yaml:"warnings,omitempty"`
+	// Security lists the advisories this unit's update fixes (plan --vuln).
+	Security []Finding `yaml:"security,omitempty"`
 
 	Bump    string   `yaml:"bump"`
 	Version string   `yaml:"version"`
@@ -95,7 +99,7 @@ func (g *Graph) NewPlanFile(plan *Plan, seeds []string, changed bool) (*PlanFile
 		u, p := n.Unit, n.Unit.Project
 		pu := &PlanUnit{Unit: u.Name, Wave: n.Wave, Action: n.Action, Path: CompactPath(p.Dir), Current: u.Version,
 			Versioning: map[bool]string{true: "lockstep", false: "changed"}[u.Lockstep()], HasConfig: p.HasConfig,
-			Reasons: n.Reasons, Warnings: p.Warnings, Status: "pending"}
+			Reasons: n.Reasons, Warnings: p.Warnings, Security: n.Security, Status: "pending"}
 		head, err := headOf(p)
 		if err != nil {
 			return nil, err
@@ -329,7 +333,7 @@ func applyUnit(m *Manifest, pu *PlanUnit, opts ApplyOptions, save func() error) 
 	u, _ = g.Get(pu.Unit)
 
 	if pu.Status == "pending" || pu.Status == "failed" && pu.Released == "" {
-		if _, err := g.Update(u, r, UpdateOptions{Push: pu.Action == "update", Wait: opts.Wait, CheckLevel: opts.CheckLevel, PR: opts.PR}); err != nil {
+		if _, err := g.Update(u, r, UpdateOptions{Push: pu.Action == "update", Wait: opts.Wait, CheckLevel: opts.CheckLevel, Security: pu.Security, PR: opts.PR}); err != nil {
 			return err
 		}
 		// In PR mode the update commit is not on origin until the release
@@ -409,6 +413,10 @@ One short paragraph on why this release exists.
 Then sections as needed: Breaking, Added, Changed, Fixed, Dependencies. One line
 per change, grouped by theme. Breaking items say what to change. Write plain
 GitHub refs (PR 813, issue 818). No headings above the sections.
+
+When the JSON has security_fixes, the release exists for them: say so in the
+opening paragraph, and put a Security section first, one line per advisory ID
+with the module and the fixed version.
 
 %s
 `
@@ -524,6 +532,9 @@ func (pf *PlanFile) unitPrompt(pu *PlanUnit, versions map[string]string) (string
 		"unit": pu.Unit, "path": pu.Path, "current": pu.Current, "versioning": pu.Versioning,
 		"commits": pu.Commits, "counted_commits": countedCommits(pu.Commits), "changed_dirs": pu.Changed, "diffstat": pu.DiffStat,
 		"dependency_updates": pu.Updates, "waits_for": waits, "planned_versions": versions,
+	}
+	if len(pu.Security) > 0 {
+		ctx["security_fixes"] = pu.Security
 	}
 	data, _ := json.MarshalIndent(ctx, "", "  ")
 	prompt := fmt.Sprintf(notesPrompt, pu.Unit, dashIfEmpty(pu.Current), dashIfEmpty(pu.Current), ExpandPath(pu.Path),
