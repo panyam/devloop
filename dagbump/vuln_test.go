@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -36,6 +37,98 @@ const pnpmAuditJSON = `{"advisories": {
  "1106913": {"module_name": "lodash", "severity": "high", "github_advisory_id": "GHSA-35jh-r3h4-6jhm", "patched_versions": ">=4.17.21", "findings": [{"version": "4.17.15"}]},
  "9": {"module_name": "nofix", "severity": "high", "github_advisory_id": "GHSA-none-0000-0000", "patched_versions": "<0.0.0", "findings": [{"version": "1.0.0"}]}
 }}`
+
+// pnpmCrossMajorJSON is trimmed from a real pnpm 12.23.0 audit --json --prod
+// run in excaliframe, plus a 0.x package. lodash's advisory names no fix. pnpm lists GHSA-28wg once per
+// vulnerable range: nanoid 3.3.3 has a fix in 3.x, and 4.0.2 only in 5.x.
+const pnpmCrossMajorJSON = `{"advisories": {
+ "1138811": {"module_name": "nanoid", "severity": "high", "github_advisory_id": "GHSA-28wg-ghj8-5hjv", "patched_versions": ">=3.3.16", "vulnerable_versions": "<3.3.16", "findings": [{"version": "3.3.3"}]},
+ "1138810": {"module_name": "nanoid", "severity": "high", "github_advisory_id": "GHSA-28wg-ghj8-5hjv", "patched_versions": ">=5.1.16", "vulnerable_versions": ">=4.0.0 <5.1.16", "findings": [{"version": "4.0.2"}]},
+ "1139427": {"module_name": "nanoid", "severity": "high", "github_advisory_id": "GHSA-2v37-7h3g-55p8", "patched_versions": ">=3.3.18", "vulnerable_versions": "<3.3.18", "findings": [{"version": "3.3.3"}]},
+ "1251034": {"module_name": "minimatch", "severity": "moderate", "github_advisory_id": "GHSA-c859-jr93-m5j4", "patched_versions": ">=11.0.8", "vulnerable_versions": ">=7.4.0 <=11.0.7", "findings": [{"version": "9.0.9"}]},
+ "1224658": {"module_name": "immutable", "severity": "high", "github_advisory_id": "GHSA-v56q-mh7h-f735", "patched_versions": ">=4.3.9", "vulnerable_versions": ">=4.0.0-rc.1 <4.3.9", "findings": [{"version": "4.3.8"}]},
+ "8": {"module_name": "lodash", "severity": "high", "github_advisory_id": "GHSA-f23m-r3pf-42rh", "patched_versions": "", "vulnerable_versions": "<=4.17.23", "findings": [{"version": "4.17.23"}]},
+ "7": {"module_name": "zero", "severity": "high", "github_advisory_id": "GHSA-zero-0000-0000", "patched_versions": ">=0.4.2", "vulnerable_versions": "<0.4.2", "findings": [{"version": "0.3.1"}]}
+}}`
+
+func TestParsePnpmCrossMajor(t *testing.T) {
+	fs, notes, err := parsePnpmAudit(pnpmCrossMajorJSON, "web", "moderate")
+	must(t, err)
+	want := "npm:web:GHSA-28wg-ghj8-5hjv in nanoid 3.3.3, fixed in >=3.3.16; npm:web:GHSA-2v37-7h3g-55p8 in nanoid 3.3.3, fixed in >=3.3.18; npm:web:GHSA-v56q-mh7h-f735 in immutable 4.3.8, fixed in >=4.3.9"
+	if got := findingStrings(fs); got != want {
+		t.Errorf("findings = %s\nwant %s", got, want)
+	}
+	for _, n := range []string{"GHSA-28wg-ghj8-5hjv in nanoid 4.0.2", "GHSA-c859-jr93-m5j4 in minimatch 9.0.9", "GHSA-zero-0000-0000 in zero 0.3.1", "GHSA-f23m-r3pf-42rh in lodash 4.17.23: the advisory names no fixed version"} {
+		if !strings.Contains(strings.Join(notes, "\n"), n) {
+			t.Errorf("notes lack %q:\n%s", n, strings.Join(notes, "\n"))
+		}
+	}
+	if len(notes) != 4 {
+		t.Errorf("notes = %q", notes)
+	}
+}
+
+func TestPnpmOverrides(t *testing.T) {
+	g := svcFixture(t)
+	svc, _ := g.Get("svc")
+	fs, _, err := parsePnpmAudit(pnpmCrossMajorJSON, "web", "moderate")
+	must(t, err)
+	got := pnpmOverrides(svc, fs)
+	// One key per caret range, at the highest floor its findings need.
+	want := map[string]string{"nanoid@>=3.0.0 <3.3.18": "^3.3.18", "immutable@>=4.0.0 <4.3.9": "^4.3.9"}
+	if len(got) != 1 || !reflect.DeepEqual(got["web"], want) {
+		t.Errorf("overrides = %v\nwant web: %v", got, want)
+	}
+
+	for _, c := range []struct{ name, have, want string }{
+		{"no file", "", "overrides:\n  'immutable@>=4.0.0 <4.3.9': ^4.3.9\n  'nanoid@>=3.0.0 <3.3.18': ^3.3.18\n"},
+		{"no overrides block", "packages:\n  - web",
+			"packages:\n  - web\n\noverrides:\n  'immutable@>=4.0.0 <4.3.9': ^4.3.9\n  'nanoid@>=3.0.0 <3.3.18': ^3.3.18\n"},
+		{"existing overrides", "overrides:\n    left-pad@<1.3.0: ^1.3.0\n    'nanoid@>=3.0.0 <3.3.18': ^3.3.16\nallowBuilds:\n  esbuild: true\n",
+			"overrides:\n    'immutable@>=4.0.0 <4.3.9': ^4.3.9\n    left-pad@<1.3.0: ^1.3.0\n    'nanoid@>=3.0.0 <3.3.18': ^3.3.18\nallowBuilds:\n  esbuild: true\n"},
+	} {
+		dir := t.TempDir()
+		if c.have != "" {
+			must(t, os.WriteFile(filepath.Join(dir, "pnpm-workspace.yaml"), []byte(c.have), 0o644))
+		}
+		_, err := writePnpmOverrides(dir, want)
+		must(t, err)
+		data, err := os.ReadFile(filepath.Join(dir, "pnpm-workspace.yaml"))
+		must(t, err)
+		if string(data) != c.want {
+			t.Errorf("%s:\n%s\nwant\n%s", c.name, data, c.want)
+		}
+	}
+}
+
+func TestUpdateCommitsNewPnpmWorkspace(t *testing.T) {
+	root := t.TempDir()
+	dir := repo(t, root, "web", map[string]string{
+		"package.json":   `{"name": "web", "private": true, "dependencies": {"nanoid": "^3.3.3"}}` + "\n",
+		"pnpm-lock.yaml": "lockfileVersion: '9.0'\n",
+	})
+	g, err := BuildGraph(manifestFor(t, root))
+	must(t, err)
+	web, _ := g.Get("web")
+	bin := t.TempDir()
+	must(t, os.WriteFile(filepath.Join(bin, "pnpm"), []byte("#!/bin/sh\ncase \"$1\" in --version) echo 12.23.0;; install) exit 0;; *) exit 9;; esac\n"), 0o755))
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	fs := []Finding{{ID: "GHSA-28wg-ghj8-5hjv", Kind: "npm", Module: "nanoid", Version: "3.3.3", Fixed: ">=3.3.16", Tool: "pnpm"}}
+	_, err = g.Update(web, &Runner{Out: &bytes.Buffer{}}, UpdateOptions{Security: fs, NoBuild: true})
+	must(t, err)
+	if files := gitOut(t, dir, "show", "--name-only", "--format=", "HEAD"); !strings.Contains(files, "pnpm-workspace.yaml") {
+		t.Errorf("the fix commit has %q, want pnpm-workspace.yaml in it", files)
+	}
+	if st := gitOut(t, dir, "status", "--short"); st != "" {
+		t.Errorf("left uncommitted: %q", st)
+	}
+
+	// pnpm 9 reads overrides from package.json, so the update stops.
+	must(t, os.WriteFile(filepath.Join(bin, "pnpm"), []byte("#!/bin/sh\necho 9.15.0\n"), 0o755))
+	if _, err := g.Update(web, &Runner{Out: &bytes.Buffer{}}, UpdateOptions{Security: fs, NoBuild: true}); err == nil || !strings.Contains(err.Error(), "pnpm 10 or later") {
+		t.Errorf("pnpm 9: err = %v", err)
+	}
+}
 
 func findingStrings(fs []Finding) string {
 	var out []string
@@ -71,7 +164,7 @@ func TestParseNpmAudit(t *testing.T) {
 	if _, err := parseNpmAudit(`{"error": {"summary": "registry down"}}`, "", "low"); err == nil || !strings.Contains(err.Error(), "registry down") {
 		t.Errorf("an audit error: err = %v", err)
 	}
-	fs, err = parsePnpmAudit(pnpmAuditJSON, "", "moderate")
+	fs, _, err = parsePnpmAudit(pnpmAuditJSON, "", "moderate")
 	must(t, err)
 	if got, want := findingStrings(fs), "npm:.:GHSA-35jh-r3h4-6jhm in lodash 4.17.15, fixed in >=4.17.21"; got != want {
 		t.Errorf("pnpm findings = %s\nwant %s", got, want)

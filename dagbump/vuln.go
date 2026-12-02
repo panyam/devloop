@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 
 	"golang.org/x/mod/semver"
@@ -151,7 +152,11 @@ func (g *Graph) ScanVulns(opts VulnOptions) (map[string][]Finding, []string, err
 				fmt.Fprintf(opts.Out, "pnpm audit %s (%s)\n", u.Name, dirOrDot(rel))
 				var data string
 				if data, err = runShell(n.LockDir, nil, "pnpm audit --json --prod"); err == nil {
-					fs, err = parsePnpmAudit(data, rel, opts.MinSeverity)
+					var skipped []string
+					fs, skipped, err = parsePnpmAudit(data, rel, opts.MinSeverity)
+					for _, sk := range skipped {
+						fmt.Fprintf(opts.Out, "%s: %s\n", u.Name, sk)
+					}
 				}
 			case "yarn":
 				var data string
@@ -295,40 +300,83 @@ func parseNpmAudit(data, dir, minSeverity string) ([]Finding, error) {
 }
 
 // parsePnpmAudit reads pnpm audit --json. patched_versions "<0.0.0" means
-// there is no fix.
-func parsePnpmAudit(data, dir, minSeverity string) ([]Finding, error) {
+// there is no fix. pnpm lists an advisory once per vulnerable range, so one
+// ID can name two installed versions; each becomes its own finding. A version
+// counts only when patched_versions has a floor in its caret range, since
+// the override dagbump writes stays inside that range. The others come back
+// as notes.
+func parsePnpmAudit(data, dir, minSeverity string) ([]Finding, []string, error) {
 	var rep struct {
-		Advisories map[string]struct {
-			Module   string `json:"module_name"`
-			Severity string `json:"severity"`
-			ID       string `json:"github_advisory_id"`
-			Patched  string `json:"patched_versions"`
-			Findings []struct {
-				Version string `json:"version"`
-			} `json:"findings"`
-		} `json:"advisories"`
-		Error *struct {
+		Advisories map[string]npmAdvisory `json:"advisories"`
+		Error      *struct {
 			Summary string `json:"summary"`
 		} `json:"error"`
 	}
 	if err := json.Unmarshal([]byte(data), &rep); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if rep.Error != nil {
-		return nil, fmt.Errorf("%s", rep.Error.Summary)
+		return nil, nil, fmt.Errorf("%s", rep.Error.Summary)
 	}
 	byKey := map[string]*Finding{}
+	var notes []string
 	for _, a := range rep.Advisories {
 		if a.Patched == "<0.0.0" || severityRank[a.Severity] < severityRank[minSeverity] {
 			continue
 		}
-		f := &Finding{ID: a.ID, Kind: "npm", Dir: dir, Module: a.Module, Fixed: a.Patched, Severity: a.Severity, Tool: "pnpm"}
-		if len(a.Findings) > 0 {
-			f.Version = a.Findings[0].Version
+		seen := map[string]bool{}
+		for _, fd := range a.Findings {
+			if seen[fd.Version] {
+				continue
+			}
+			seen[fd.Version] = true
+			floor := caretFloor(fd.Version, a.Patched)
+			if !floorRe.MatchString(a.Patched) {
+				notes = append(notes, fmt.Sprintf("%s in %s %s: the advisory names no fixed version; left for a person", a.ID, a.Module, fd.Version))
+				continue
+			}
+			if floor == "" {
+				notes = append(notes, fmt.Sprintf("%s in %s %s: the fix (%s) is not in the same major; left for a person", a.ID, a.Module, fd.Version, a.Patched))
+				continue
+			}
+			byKey[a.ID+" "+a.Module+" "+fd.Version] = &Finding{ID: a.ID, Kind: "npm", Dir: dir, Module: a.Module, Version: fd.Version, Fixed: ">=" + floor, Severity: a.Severity, Tool: "pnpm"}
 		}
-		byKey[a.ID+" "+a.Module] = f
 	}
-	return sortedFindings(byKey), nil
+	sort.Strings(notes)
+	return sortedFindings(byKey), notes, nil
+}
+
+var floorRe = regexp.MustCompile(`>=\s*v?([0-9][^\s|]*)`)
+
+// caretFloor returns the lowest ">=" floor in patched that is in have's caret
+// range (^have), or "" when every fix needs a new major. For 0.x versions
+// the minor is the major, as npm's caret reads it.
+func caretFloor(have, patched string) string {
+	best := ""
+	for _, m := range floorRe.FindAllStringSubmatch(patched, -1) {
+		if sameCaret(have, m[1]) && (best == "" || semver.Compare("v"+m[1], "v"+best) < 0) {
+			best = m[1]
+		}
+	}
+	return best
+}
+
+// sameCaret reports whether a and b fall in one npm caret range.
+func sameCaret(a, b string) bool {
+	va, vb := "v"+a, "v"+b
+	if !semver.IsValid(va) || !semver.IsValid(vb) || semver.Major(va) != semver.Major(vb) {
+		return false
+	}
+	return semver.Major(va) != "v0" || semver.MajorMinor(va) == semver.MajorMinor(vb)
+}
+
+// caretBase is the lowest version in v's caret range: 3.0.0 for 3.3.8, and
+// 0.4.0 for 0.4.2.
+func caretBase(v string) string {
+	if semver.Major("v"+v) == "v0" {
+		return strings.TrimPrefix(semver.MajorMinor("v"+v), "v") + ".0"
+	}
+	return strings.TrimPrefix(semver.Major("v"+v), "v") + ".0.0"
 }
 
 // npmAdvisory is one advisory in the shape pnpm audit and yarn v1 audit share.
@@ -377,7 +425,7 @@ func parseYarnAudit(data, dir, minSeverity string) ([]Finding, []string, error) 
 		switch {
 		case strings.Contains(line.Data.Resolution.Path, ">"):
 			notes = append(notes, fmt.Sprintf("%s in %s (through %s) needs resolutions in package.json; yarn v1 cannot move it", a.ID, a.Module, line.Data.Resolution.Path))
-		case !semver.IsValid("v"+floor) || semver.Major("v"+floor) != semver.Major("v"+have):
+		case !sameCaret(have, floor):
 			notes = append(notes, fmt.Sprintf("%s in %s %s: the fix (%s) is not in the same major; left for a person", a.ID, a.Module, have, a.Patched))
 		default:
 			byKey[a.ID+" "+a.Module] = &Finding{ID: a.ID, Kind: "npm", Dir: dir, Module: a.Module, Version: have, Fixed: a.Patched, Severity: a.Severity, Tool: "yarn"}
@@ -501,17 +549,12 @@ func securitySteps(u *Unit, fs []Finding) [][2]string {
 			}
 		}
 		if tool == "" {
-			// A plan written before findings named their tool.
-			tool = "npm"
-			for _, n := range u.Npm {
-				if rel, err := filepath.Rel(u.Project.Dir, n.LockDir); err == nil && (rel == dir || rel == "." && dir == "") && n.Manager == "pnpm" {
-					tool = "pnpm"
-				}
-			}
+			tool = lockTool(u, dir)
 		}
 		switch tool {
 		case "pnpm":
-			steps = append(steps, [2]string{dir, "pnpm audit --fix --prod && pnpm install"})
+			// pnpmOverrides has written the fixes into pnpm-workspace.yaml.
+			steps = append(steps, [2]string{dir, "pnpm install"})
 		case "yarn":
 			var specs []string
 			for _, mod := range sortedKeys(yarnFix) {
@@ -529,6 +572,106 @@ func securitySteps(u *Unit, fs []Finding) [][2]string {
 		}
 	}
 	return steps
+}
+
+// lockTool names the npm tool for a plan written before findings named their
+// tool: pnpm when the folder's lockfile is pnpm's, npm otherwise.
+func lockTool(u *Unit, dir string) string {
+	for _, n := range u.Npm {
+		if rel, err := filepath.Rel(u.Project.Dir, n.LockDir); err == nil && (rel == dir || rel == "." && dir == "") && n.Manager == "pnpm" {
+			return "pnpm"
+		}
+	}
+	return "npm"
+}
+
+// pnpmOverrides returns the overrides each pnpm folder needs, as
+// dir -> key -> value. A key covers one caret range of one package, from its
+// base up to the highest floor any finding in that range needs, so an
+// override never moves a version into another major:
+// 'nanoid@>=3.0.0 <3.3.18': ^3.3.18.
+func pnpmOverrides(u *Unit, fs []Finding) map[string]map[string]string {
+	floors := map[string]map[string]string{} // dir -> "module@base" -> floor
+	for _, f := range fs {
+		if f.Kind != "npm" || (f.Tool != "pnpm" && (f.Tool != "" || lockTool(u, f.Dir) != "pnpm")) {
+			continue
+		}
+		floor := caretFloor(f.Version, f.Fixed)
+		if floor == "" {
+			continue
+		}
+		k := f.Module + "@" + caretBase(floor)
+		if floors[f.Dir] == nil {
+			floors[f.Dir] = map[string]string{}
+		}
+		if have := floors[f.Dir][k]; have == "" || semver.Compare("v"+floor, "v"+have) > 0 {
+			floors[f.Dir][k] = floor
+		}
+	}
+	out := map[string]map[string]string{}
+	for dir, m := range floors {
+		out[dir] = map[string]string{}
+		for k, floor := range m {
+			out[dir][k[:strings.LastIndex(k, "@")]+"@>="+k[strings.LastIndex(k, "@")+1:]+" <"+floor] = "^" + floor
+		}
+	}
+	return out
+}
+
+var overridesKeyRe = regexp.MustCompile(`(?m)^overrides:[ \t]*\n`)
+
+// writePnpmOverrides sets each override in lockDir/pnpm-workspace.yaml,
+// creating the file or its overrides block when missing. An entry with the
+// same key gets the new value; other entries stay. pnpm 10 and later read
+// overrides from this file.
+func writePnpmOverrides(lockDir string, set map[string]string) (string, error) {
+	file := filepath.Join(lockDir, "pnpm-workspace.yaml")
+	data, err := os.ReadFile(file)
+	if err != nil && !os.IsNotExist(err) {
+		return "", err
+	}
+	text := string(data)
+	if text != "" && !strings.HasSuffix(text, "\n") {
+		text += "\n"
+	}
+	loc := overridesKeyRe.FindStringIndex(text)
+	if loc == nil {
+		if text != "" {
+			text += "\n"
+		}
+		text += "overrides:\n"
+		loc = []int{len(text) - len("overrides:\n"), len(text)}
+	}
+	indent := "  "
+	if im := regexp.MustCompile(`^([ \t]+)\S`).FindStringSubmatch(text[loc[1]:]); im != nil {
+		indent = im[1]
+	}
+	keys := sortedKeys(set)
+	for i := len(keys) - 1; i >= 0; i-- { // each new entry goes first, so go backwards
+		key := keys[i]
+		line := indent + "'" + key + "': " + set[key] + "\n"
+		entryRe := regexp.MustCompile(`(?m)^[ \t]+['"]?` + regexp.QuoteMeta(key) + `['"]?:.*\n`)
+		if m := entryRe.FindStringIndex(text[loc[1]:]); m != nil {
+			text = text[:loc[1]+m[0]] + line + text[loc[1]+m[1]:]
+		} else {
+			text = text[:loc[1]] + line + text[loc[1]:]
+		}
+	}
+	return file, os.WriteFile(file, []byte(text), 0o644)
+}
+
+// pnpmMajor returns the major version of the pnpm that runs in dir.
+func pnpmMajor(dir string) (int, error) {
+	out, err := runShell(dir, nil, "pnpm --version")
+	if err != nil {
+		return 0, err
+	}
+	v := strings.TrimSpace(out)
+	var major int
+	if _, err := fmt.Sscanf(v, "%d.", &major); err != nil {
+		return 0, fmt.Errorf("pnpm --version printed %q", v)
+	}
+	return major, nil
 }
 
 // FindingIDs lists the distinct advisory IDs, sorted.

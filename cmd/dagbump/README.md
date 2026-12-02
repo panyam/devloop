@@ -91,14 +91,20 @@ in the manifest:
   | Tool | Scan | Fix |
   |---|---|---|
   | npm | `npm audit --omit=dev` | `npm audit fix --omit=dev` |
-  | pnpm | `pnpm audit --prod` | `pnpm audit --fix --prod && pnpm install` |
+  | pnpm | `pnpm audit --prod` | overrides in `pnpm-workspace.yaml`, then `pnpm install` |
   | yarn v1 | `yarn audit --groups dependencies` | `yarn upgrade <pkg>@^<fixed>` |
   | yarn 2+ | `yarn npm audit --environment production --recursive` | `yarn up -R <pkg>` |
 
   yarn v1 can't move a transitive package without `resolutions` in package.json, and dagbump
-  doesn't write those. So for yarn v1, only a direct dependency whose fix stays in its major
-  counts. The scan prints a note for each one it leaves. yarn 2+ reports no fixed version, so
-  `yarn up -R` moves the package as far as the declared ranges allow.
+  doesn't write those. So for yarn v1, only a direct dependency whose fix stays in its caret
+  range counts. The scan prints a note for each one it leaves. yarn 2+ reports no fixed version,
+  so `yarn up -R` moves the package as far as the declared ranges allow.
+
+  For pnpm, dagbump writes one override per package and caret range, such as
+  `'nanoid@>=3.0.0 <3.3.18': ^3.3.18`, at the highest floor the findings in that range need.
+  An override never moves a package into another major, and it covers only the plan's
+  findings. pnpm reads overrides from `pnpm-workspace.yaml` from version 10, so the update
+  stops on an older pnpm. When the file is new, the fix commit adds it.
 
 It keeps the findings a unit can fix:
 
@@ -108,7 +114,8 @@ It keeps the findings a unit can fix:
 - A standard library finding seeds apps only. A lib's `toolchain` line doesn't change the Go
   its users build with, so for a lib the scan prints a note to upgrade your Go instead.
 - An npm advisory counts at `--vuln-severity` or above, moderate by default, and only when
-  the fix is not a major bump.
+  the fix stays in the installed version's caret range (its major, or its minor for 0.x). pnpm
+  can list one advisory for two installed versions, and each is judged on its own.
 
 Each unit with a finding joins the plan as a seed and gets a `security:` list:
 

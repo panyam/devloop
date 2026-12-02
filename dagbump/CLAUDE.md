@@ -41,3 +41,6 @@ config change.
 - `plan --vuln` runs govulncheck through `go run` at `GovulncheckVersion`. An installed binary
   built with an older Go fails to load a newer standard library. A folder that fails to scan goes
   into the plan's `not_scanned` list, and the scan goes on (issue 53).
+- pnpm security fixes are overrides dagbump writes (`writePnpmOverrides`), not `pnpm audit
+  --fix`, which overrides every advisory, across majors. `Update` commits with `git add -u`, so
+  a file a step creates needs its own `git add` (issue 55).

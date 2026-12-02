@@ -246,6 +246,27 @@ func (g *Graph) Update(u *Unit, r *Runner, opts UpdateOptions) (string, error) {
 			npmFixes = append(npmFixes, st)
 		}
 	}
+	var added []string // files the fixes create, which git add -u leaves out
+	overrides := pnpmOverrides(u, opts.Security)
+	for _, dir := range sortedKeys(overrides) {
+		lockDir := filepath.Join(p.Dir, dir)
+		if r.DryRun {
+			r.Note("set overrides in %s: %s", filepath.Join(dir, "pnpm-workspace.yaml"), strings.Join(sortedKeys(overrides[dir]), ", "))
+			continue
+		}
+		if major, err := pnpmMajor(lockDir); err != nil {
+			return "", err
+		} else if major < 10 {
+			return "", fmt.Errorf("pnpm %d in %s keeps overrides in package.json; dagbump writes them to pnpm-workspace.yaml, which needs pnpm 10 or later", major, CompactPath(lockDir))
+		}
+		f, err := writePnpmOverrides(lockDir, overrides[dir])
+		if err != nil {
+			return "", err
+		}
+		rel, _ := filepath.Rel(p.Dir, f)
+		added = append(added, rel)
+		r.Note("set overrides in %s: %s", rel, strings.Join(sortedKeys(overrides[dir]), ", "))
+	}
 	if len(touched) > 0 {
 		if !p.HasConfig && hasMakeTarget(p.Dir, "tidy-all") {
 			if err := r.Step(p.Dir, "make tidy-all"); err != nil {
@@ -295,7 +316,11 @@ func (g *Graph) Update(u *Unit, r *Runner, opts UpdateOptions) (string, error) {
 	if opts.NoCommit {
 		return subject, nil
 	}
-	if err := r.Step(p.Dir, "git add -u && git diff --cached --quiet || git commit -q -m "+shellQuote(subject)); err != nil {
+	add := "git add -u"
+	for _, f := range added {
+		add += " && git add -- " + shellQuote(f)
+	}
+	if err := r.Step(p.Dir, add+" && git diff --cached --quiet || git commit -q -m "+shellQuote(subject)); err != nil {
 		return "", err
 	}
 	if opts.Push {
