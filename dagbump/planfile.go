@@ -117,6 +117,9 @@ func (g *Graph) NewPlanFile(plan *Plan, seeds []string, changed bool) (*PlanFile
 		}
 		pu.Head = head
 		pu.Presets = presetHashes(p)
+		if f := g.Manifest.Frozen(u.Name, p.Name, time.Now()); f != nil {
+			pu.Warnings = append(append([]string{}, pu.Warnings...), strings.TrimSpace(fmt.Sprintf("frozen until %s %s", f.Until, f.Reason)))
+		}
 		waits := map[string]bool{}
 		for _, e := range g.Deps[u] {
 			if inPlan[e.To] && e.To != u {
@@ -280,6 +283,14 @@ type ApplyOptions struct {
 	// their .dagbump.yaml use it either way.
 	PR  *PROptions
 	Out io.Writer
+	// MaxReleases stops the run before its next release once this many
+	// units released; 0 means no limit. A rerun goes on from there.
+	MaxReleases int
+	// IgnoreWindow runs outside the manifest's release windows. It does
+	// not lift a freeze.
+	IgnoreWindow bool
+	// Now is the clock for windows and freezes; nil means time.Now.
+	Now func() time.Time
 }
 
 // Apply runs the plan file unit by unit in wave order: dependency updates,
@@ -290,6 +301,11 @@ func Apply(m *Manifest, pf *PlanFile, opts ApplyOptions) error {
 	if problems := pf.Resolve(false); len(problems) > 0 {
 		return fmt.Errorf("the plan is not ready:\n  %s", strings.Join(problems, "\n  "))
 	}
+	now := opts.Now
+	if now == nil {
+		now = time.Now
+	}
+	released := 0
 	save := func() error {
 		if opts.DryRun {
 			return nil
@@ -299,6 +315,17 @@ func Apply(m *Manifest, pf *PlanFile, opts ApplyOptions) error {
 	for _, pu := range pf.Units {
 		if pu.Skip || pu.Status == "done" || pu.Action == "none" {
 			continue
+		}
+		if pu.Action == "release" && opts.MaxReleases > 0 && released >= opts.MaxReleases {
+			fmt.Fprintf(opts.Out, "\nstopped after %s (--max-releases); rerun apply to go on\n", plural(released, "release", "releases"))
+			return nil
+		}
+		project, _, _ := strings.Cut(pu.Unit, "/")
+		if err := m.Gate(pu.Unit, project, now(), opts.IgnoreWindow); err != nil {
+			if !opts.DryRun {
+				return err
+			}
+			fmt.Fprintf(opts.Out, "\n# a real run stops here: %v\n", err)
 		}
 		fmt.Fprintf(opts.Out, "\n== wave %d: %s %s\n", pu.Wave, pu.Action, pu.Unit)
 		err := applyUnit(m, pu, opts, save)
@@ -312,6 +339,9 @@ func Apply(m *Manifest, pf *PlanFile, opts ApplyOptions) error {
 		pu.Error = ""
 		if err := save(); err != nil {
 			return err
+		}
+		if pu.Action == "release" {
+			released++
 		}
 	}
 	if opts.DryRun {

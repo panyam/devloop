@@ -976,6 +976,8 @@ func prFlags(c *cobra.Command) func() *dagbump.PROptions {
 }
 
 func applyCmd() *cobra.Command {
+	var maxReleases int
+	var ignoreWindow bool
 	var dryRun, yes, allowEmpty bool
 	var wait, proxyWait time.Duration
 	var checkLevel string
@@ -1025,9 +1027,12 @@ Without --dry-run or --yes it only checks the plan and prints the releases.`,
 			if err != nil {
 				return err
 			}
-			return dagbump.Apply(m, pf, dagbump.ApplyOptions{DryRun: dryRun, Wait: wait, ProxyWait: proxyWait, CheckLevel: checkLevel, PR: pr(), Out: os.Stdout})
+			return dagbump.Apply(m, pf, dagbump.ApplyOptions{DryRun: dryRun, Wait: wait, ProxyWait: proxyWait, CheckLevel: checkLevel, PR: pr(), Out: os.Stdout,
+				MaxReleases: maxReleases, IgnoreWindow: ignoreWindow})
 		},
 	}
+	c.Flags().IntVar(&maxReleases, "max-releases", 0, "stop before the next release once this many units released (0: no limit); a rerun goes on")
+	c.Flags().BoolVar(&ignoreWindow, "ignore-window", false, "run outside the manifest's release_windows (a freeze still holds)")
 	c.Flags().BoolVar(&dryRun, "dry-run", false, "print every step, change nothing")
 	c.Flags().BoolVar(&yes, "yes", false, "run it: tags, pushes and publishes")
 	c.Flags().BoolVar(&allowEmpty, "allow-empty-notes", false, "release units whose notes are empty")
@@ -1179,6 +1184,7 @@ argument it updates the repo holding the current folder.`,
 }
 
 func releaseCmd() *cobra.Command {
+	var ignoreWindow bool
 	var dryRun bool
 	var opts dagbump.ReleaseOptions
 	var pr func() *dagbump.PROptions
@@ -1216,6 +1222,13 @@ proxy after the push.`,
 			if err != nil {
 				return err
 			}
+			project, _, _ := strings.Cut(u.Name, "/")
+			if err := g.Manifest.Gate(u.Name, project, time.Now(), ignoreWindow); err != nil {
+				if !dryRun {
+					return err
+				}
+				fmt.Printf("# a real run stops here: %v\n", err)
+			}
 			r := &dagbump.Runner{DryRun: dryRun, Out: os.Stdout}
 			opts.PR = pr()
 			rp, err := g.Release(u, r, opts)
@@ -1238,6 +1251,7 @@ proxy after the push.`,
 	c.Flags().BoolVar(&opts.NoPush, "no-push", false, "stop after tagging locally")
 	c.Flags().BoolVar(&opts.AllowLagging, "allow-lagging", false, "release even if deps lag their latest tags")
 	c.Flags().BoolVar(&opts.Force, "force", false, "release even with no unreleased commits")
+	c.Flags().BoolVar(&ignoreWindow, "ignore-window", false, "release outside the manifest's release_windows (a freeze still holds)")
 	c.Flags().DurationVar(&opts.ProxyWait, "proxy-wait", 10*time.Minute, "how long to wait for the Go proxy to serve the new tags (0 skips)")
 	pr = prFlags(c)
 	return c

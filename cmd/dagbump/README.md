@@ -172,6 +172,30 @@ projects:
     # skip: true leaves the project out
 ```
 
+### Release windows and freezes
+
+```yaml
+release_windows:
+  - days: [mon, tue, wed, thu]
+    hours: "09:00-16:00"              # end exclusive; 22:00-02:00 runs past midnight
+    tz: America/Los_Angeles           # default: the local zone
+freeze:
+  - units: [mcpkit, s3gen/cli]        # unit or project names; none means every unit
+    from: 2026-12-20                  # optional; both dates inclusive, local zone
+    until: 2027-01-04
+    reason: holidays
+```
+
+With `release_windows` set, `apply` checks the clock before each unit and stops at the first
+one outside every window. The unit stays `pending`, so a rerun inside a window goes on from it.
+`release` checks the same windows. `--ignore-window` runs anyway. A unit under a freeze stops
+`apply` and `release` the same way, and `--ignore-window` does not lift it. `plan` adds a
+`frozen until` warning to each frozen unit. A dry run prints where a real run would stop and
+goes on.
+
+`apply --max-releases N` stops before the next release once N units released in this run. App
+updates don't count. A rerun goes on, so a large cascade can go out a few units at a time.
+
 ### Tools
 
 Each npm package gets one tool, npm, pnpm or yarn, chosen in this order:
@@ -329,7 +353,7 @@ module of the unit that requires it. The unit's other modules keep their version
 | `status [--markdown] [--fetch] [--post owner/repo[#N]]` | What needs attention: libraries with unreleased commits, units lagging a dependency, clone warnings (including clones behind origin), and what `plan --changed` would release. `--markdown` prints it for a GitHub issue. `--fetch` fetches every clone first. `--post` writes the report to an issue; see [Status report](#status-report) |
 | `plan <seeds> \| --changed \| --vuln [--exclude x] [--write] [--carry old]` | The seeds plus everything downstream, in waves, with an action each. A project name seeds all its units. `--write` saves `dagbump.plan` |
 | `notes [plan] --agent cmd` | Fill bump and notes in the plan file through an agent |
-| `apply [plan] [--dry-run \| --yes] [--proxy-wait 10m] [--check-level test\|build]` | Check the plan file, then run it wave by wave |
+| `apply [plan] [--dry-run \| --yes] [--proxy-wait 10m] [--check-level test\|build] [--max-releases N] [--ignore-window]` | Check the plan file, then run it wave by wave |
 | `context <name>` | Commits, merges, diffstat and pending updates since the last tag, for writing notes |
 | `update [name] [--push] [--wait 10m] [--check-level test\|build]` | Move deps on other units to their latest tags, tidy, check, commit. Waits for CI-published versions to appear |
 | `release [name] --version vX \| --bump b [--notes f] [--only dirs]` | Tag, push, publish |
