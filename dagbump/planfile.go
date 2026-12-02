@@ -29,8 +29,10 @@ type PlanFile struct {
 	Seeds    []string `yaml:"seeds,omitempty"`
 	Changed  bool     `yaml:"changed,omitempty"`
 	// Vuln records plan --vuln, so --carry scans again.
-	Vuln  bool        `yaml:"vuln,omitempty"`
-	Units []*PlanUnit `yaml:"units"`
+	Vuln bool `yaml:"vuln,omitempty"`
+	// NotScanned lists the folders plan --vuln could not scan, and why.
+	NotScanned []string    `yaml:"not_scanned,omitempty"`
+	Units      []*PlanUnit `yaml:"units"`
 
 	path string
 }
