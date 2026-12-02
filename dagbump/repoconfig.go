@@ -41,6 +41,9 @@ type RepoConfig struct {
 	// app, since a bundler builds devDependencies into it, and false for a
 	// lib, whose users never install them.
 	NpmDevDeps *bool `yaml:"npm_dev_deps,omitempty"`
+	// Signing signs the tags and commits dagbump makes in this repo, with
+	// the key and format in the user's git config (gpg, ssh or gitsign).
+	Signing SigningConfig `yaml:"signing,omitempty"`
 
 	presets []Preset
 }
@@ -102,6 +105,15 @@ type PublishConfig struct {
 	// the tag; dependents wait for npm to show it) or none.
 	Npm           string `yaml:"npm,omitempty"`
 	GitHubRelease *bool  `yaml:"github_release,omitempty"`
+	// NpmProvenance adds --provenance to a direct npm publish. npm accepts
+	// it only from a CI run with OIDC, such as GitHub Actions.
+	NpmProvenance bool `yaml:"npm_provenance,omitempty"`
+}
+
+// SigningConfig picks which of dagbump's git objects get signed.
+type SigningConfig struct {
+	Tags    bool `yaml:"tags,omitempty"`
+	Commits bool `yaml:"commits,omitempty"`
 }
 
 // NotesConfig says where release notes land in the repo. Empty fields are

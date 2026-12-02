@@ -287,6 +287,7 @@ units:
 | `strip_replaces` | Tag a commit without in-repo replaces, then restore them, so `go install pkg@vX` works |
 | `publish.npm` | `direct` (dagbump runs npm publish), `ci` (a workflow publishes on the tag) or `none`. Default: `ci` when a workflow mentions npm publish |
 | `publish.github_release` | Default true |
+| `publish.npm_provenance` | Adds `--provenance` to a direct npm publish. npm accepts it only from a CI run with OIDC, so `plan` warns when `apply` runs elsewhere, or when a workflow publishes the unit |
 | `notes.changelog`, `notes.file` | Where notes land. Default: `CHANGELOG.md` if present, `docs/releases/{V}.md` if that folder exists. `none` turns one off |
 | `hooks.pre_tag`, `post_tag`, `post_release` | Shell commands run in the repo root with `V` and `NOTES` set |
 | `check` | Runs once after a dependency update, in place of the default check step. See [The check step](#the-check-step) |
@@ -294,6 +295,7 @@ units:
 | `tools.npm` | Top level only. This repo's npm tool: `npm`, `pnpm` or `yarn`. Overrides detection and the manifest's enforced choice |
 | `kind`, `ignore_commits` | Top level only. Same meaning as in the manifest |
 | `npm_dev_deps` | Top level only. Whether a release of a package in `devDependencies` pulls this repo into a plan. Default: true for an app, false for a lib |
+| `signing.tags`, `signing.commits` | Top level only. Sign the tags (`git tag -s`) and commits (`git commit -S`) dagbump makes, with the key and format in your git config: gpg, ssh or gitsign |
 | `extends` | Top level only. Preset files merged under this one. See [Presets](#presets) |
 
 ### Presets
