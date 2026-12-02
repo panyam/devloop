@@ -408,6 +408,7 @@ type unitView struct {
 	DependsOn  []string         `json:"depends_on"`
 	Warnings   []string         `json:"warnings"`
 	Error      string           `json:"error,omitempty"`
+	Presets    []string         `json:"presets,omitempty"`
 }
 
 type edgeView struct {
@@ -449,6 +450,11 @@ func viewUnit(g *dagbump.Graph, u *dagbump.Unit) unitView {
 	}
 	if p.LoadErr != nil {
 		v.Error = p.LoadErr.Error()
+	}
+	if p.Config != nil {
+		for _, ps := range p.Config.Presets() {
+			v.Presets = append(v.Presets, dagbump.CompactPath(ps.Path))
+		}
 	}
 	v.Lagging = []edgeView{}
 	for _, e := range g.LaggingDeps(u, false) {

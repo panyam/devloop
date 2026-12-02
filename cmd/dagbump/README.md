@@ -270,6 +270,37 @@ units:
 | `tools.npm` | Top level only. This repo's npm tool: `npm`, `pnpm` or `yarn`. Overrides detection and the manifest's enforced choice |
 | `kind`, `ignore_commits` | Top level only. Same meaning as in the manifest |
 | `npm_dev_deps` | Top level only. Whether a release of a package in `devDependencies` pulls this repo into a plan. Default: true for an app, false for a lib |
+| `extends` | Top level only. Preset files merged under this one. See [Presets](#presets) |
+
+### Presets
+
+Repos that share `publish`, `hooks` or `notes` settings can keep them in one preset file:
+
+```yaml
+# ~/dotfiles/shared/dagbump/go-lib.yaml
+publish: {npm: ci, github_release: true}
+hooks:
+  pre_tag: [make -s verify]
+```
+
+```yaml
+# a repo's .dagbump.yaml
+extends: [~/dotfiles/shared/dagbump/go-lib.yaml]
+modules: [., cmd/*]
+```
+
+`extends` takes paths. A path starting with `~/` is under your home folder, and a relative path
+is relative to the file that names it. dagbump merges the presets in list order, then the repo's
+own fields on top. A mapping, such as `publish` or `hooks`, merges key by key. Any other field
+the repo sets replaces the preset's, lists included, so `npm: []` in the repo means none even
+when a preset lists packages. A preset can extend other presets, up to 5 deep. A missing preset,
+a cycle or a bad field fails the load, and the error names the file. A rule that spans files,
+such as `units` in a preset with `modules` in the repo, is checked after the merge and reported
+against `.dagbump.yaml`.
+
+The plan file records a hash of each preset under the unit's `presets:`. A preset can live
+outside the repo, so it can change while the repo's HEAD stays put. `apply` refuses a unit whose
+preset changed since the plan, as it does for a repo that moved.
 
 To release one module of a lockstep unit without the rest, run
 `dagbump release mcpkit --version v0.9.1 --only ext/auth`. That call tags `ext/auth` and every

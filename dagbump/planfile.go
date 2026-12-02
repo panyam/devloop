@@ -44,21 +44,24 @@ type PlanFile struct {
 // agent or person fills bump/version, notes, and optionally only and skip;
 // dagbump apply fills status, released, tags and error.
 type PlanUnit struct {
-	Unit       string   `yaml:"unit"`
-	Wave       int      `yaml:"wave"`
-	Action     string   `yaml:"action"`
-	Path       string   `yaml:"path"`
-	Head       string   `yaml:"head"`
-	Current    string   `yaml:"current,omitempty"`
-	Versioning string   `yaml:"versioning"`
-	HasConfig  bool     `yaml:"has_config"`
-	WaitsFor   []string `yaml:"waits_for,omitempty"`
-	Reasons    []string `yaml:"reasons,omitempty"`
-	Updates    []string `yaml:"updates,omitempty"`
-	Commits    []string `yaml:"commits,omitempty"`
-	Changed    []string `yaml:"changed_dirs,omitempty"`
-	DiffStat   string   `yaml:"diffstat,omitempty"`
-	Warnings   []string `yaml:"warnings,omitempty"`
+	Unit   string `yaml:"unit"`
+	Wave   int    `yaml:"wave"`
+	Action string `yaml:"action"`
+	Path   string `yaml:"path"`
+	Head   string `yaml:"head"`
+	// Presets maps each preset file the unit's config extends to a hash of
+	// its contents. apply refuses the unit when one changed.
+	Presets    map[string]string `yaml:"presets,omitempty"`
+	Current    string            `yaml:"current,omitempty"`
+	Versioning string            `yaml:"versioning"`
+	HasConfig  bool              `yaml:"has_config"`
+	WaitsFor   []string          `yaml:"waits_for,omitempty"`
+	Reasons    []string          `yaml:"reasons,omitempty"`
+	Updates    []string          `yaml:"updates,omitempty"`
+	Commits    []string          `yaml:"commits,omitempty"`
+	Changed    []string          `yaml:"changed_dirs,omitempty"`
+	DiffStat   string            `yaml:"diffstat,omitempty"`
+	Warnings   []string          `yaml:"warnings,omitempty"`
 	// Security lists the advisories this unit's update fixes (plan --vuln).
 	Security []Finding `yaml:"security,omitempty"`
 
@@ -113,6 +116,7 @@ func (g *Graph) NewPlanFile(plan *Plan, seeds []string, changed bool) (*PlanFile
 			return nil, err
 		}
 		pu.Head = head
+		pu.Presets = presetHashes(p)
 		waits := map[string]bool{}
 		for _, e := range g.Deps[u] {
 			if inPlan[e.To] && e.To != u {
@@ -144,6 +148,17 @@ func (g *Graph) NewPlanFile(plan *Plan, seeds []string, changed bool) (*PlanFile
 		pf.Units = append(pf.Units, pu)
 	}
 	return pf, nil
+}
+
+func presetHashes(p *Project) map[string]string {
+	if p.Config == nil || len(p.Config.Presets()) == 0 {
+		return nil
+	}
+	out := map[string]string{}
+	for _, ps := range p.Config.Presets() {
+		out[CompactPath(ps.Path)] = ps.Hash
+	}
+	return out
 }
 
 func headOf(p *Project) (string, error) {
@@ -325,6 +340,12 @@ func applyUnit(m *Manifest, pu *PlanUnit, opts ApplyOptions, save func() error) 
 	}
 	if head != pu.Head {
 		return fmt.Errorf("%s moved from %s to %s since the plan; rerun dagbump plan --write --carry <this plan> and check its notes", p.Name, pu.Head, head)
+	}
+	now := presetHashes(p)
+	for _, path := range sortedKeys(unionKeys(pu.Presets, now)) {
+		if pu.Presets[path] != now[path] {
+			return fmt.Errorf("preset %s changed since the plan; rerun dagbump plan --write --carry <this plan> and check its notes", path)
+		}
 	}
 	if !opts.DryRun {
 		if _, err := git(p.Dir, "fetch", "--tags", "--quiet", "origin"); err != nil {
@@ -756,4 +777,15 @@ func (pf *PlanFile) CarryFrom(old *PlanFile, oldPath string) []string {
 func commitHash(line string) string {
 	h, _, _ := strings.Cut(line, " ")
 	return h
+}
+
+func unionKeys(a, b map[string]string) map[string]bool {
+	out := map[string]bool{}
+	for k := range a {
+		out[k] = true
+	}
+	for k := range b {
+		out[k] = true
+	}
+	return out
 }
