@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -68,11 +69,23 @@ func waitProxy(mods []string, r *Runner, wait time.Duration) error {
 	deadline := time.Now().Add(wait)
 	for i, mv := range pending {
 		for delay := proxyPollInterval; ; delay = proxyBackoff(delay) {
-			resp, err := client.Get(urls[i])
+			req, err := http.NewRequest(http.MethodGet, urls[i], nil)
+			if err != nil {
+				return err
+			}
+			if req.URL.User == nil {
+				if user, pass, ok := netrcAuth(req.URL.Hostname()); ok {
+					req.SetBasicAuth(user, pass)
+				}
+			}
+			resp, err := client.Do(req)
 			if err == nil {
 				resp.Body.Close()
 				if resp.StatusCode == http.StatusOK {
 					break
+				}
+				if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+					return fmt.Errorf("%s answered %s for %s; put its credentials in ~/.netrc or $NETRC, which the go command reads too", proxy, resp.Status, mv)
 				}
 			}
 			if time.Now().After(deadline) {
@@ -140,4 +153,60 @@ func proxyMods(mods []*GoModule, v string) []string {
 		out = append(out, m.Path+"@"+v)
 	}
 	return out
+}
+
+// netrcAuth returns the login and password for host from $NETRC, else
+// ~/.netrc, the file the go command reads for proxy credentials. A machine
+// entry wins over default.
+func netrcAuth(host string) (user, pass string, ok bool) {
+	path := os.Getenv("NETRC")
+	if path == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", "", false
+		}
+		path = filepath.Join(home, ".netrc")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", "", false
+	}
+	type entry struct{ login, password string }
+	var match, def *entry
+	var cur *entry
+	f := strings.Fields(string(data))
+	for i := 0; i < len(f); i++ {
+		switch f[i] {
+		case "machine":
+			cur = nil
+			if i+1 < len(f) {
+				i++
+				if f[i] == host && match == nil {
+					match = &entry{}
+					cur = match
+				}
+			}
+		case "default":
+			cur = nil
+			if def == nil {
+				def = &entry{}
+				cur = def
+			}
+		case "login", "password", "account":
+			if i+1 < len(f) {
+				i++
+				if cur != nil && f[i-1] == "login" {
+					cur.login = f[i]
+				} else if cur != nil && f[i-1] == "password" {
+					cur.password = f[i]
+				}
+			}
+		}
+	}
+	for _, e := range []*entry{match, def} {
+		if e != nil && e.login != "" {
+			return e.login, e.password, true
+		}
+	}
+	return "", "", false
 }

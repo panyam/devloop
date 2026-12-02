@@ -78,8 +78,8 @@ func landViaPR(p *Project, r *Runner, branch, title, body string, tags []string,
 	if r.DryRun {
 		r.Note("PR mode: push to %s, open a PR into %s, wait for checks, merge with a merge commit", branch, p.DefaultBranch)
 		_ = r.Step(p.Dir, "git push --force-with-lease origin HEAD:refs/heads/"+branch)
-		_ = r.Step(p.Dir, fmt.Sprintf("gh pr create --base %s --head %s --title %s --body-file <notes>", p.DefaultBranch, branch, shellQuote(title)))
-		_ = r.Step(p.Dir, "gh pr merge <n> --merge")
+		_ = ghStep(r, p, p.Dir, fmt.Sprintf("gh pr create --base %s --head %s --title %s --body-file <notes>", p.DefaultBranch, branch, shellQuote(title)))
+		_ = ghStep(r, p, p.Dir, "gh pr merge <n> --merge")
 		_ = r.Step(p.Dir, "git merge --ff-only "+base)
 		return nil
 	}
@@ -97,7 +97,7 @@ func landViaPR(p *Project, r *Runner, branch, title, body string, tags []string,
 		err = fmt.Errorf("%w (reset %s to %s and removed its local tags; rerun to resume)", err, p.Name, base)
 	}()
 
-	allow, err := run(p.Dir, nil, "gh", "api", "repos/"+gh, "--jq", ".allow_merge_commit")
+	allow, err := ghRun(p, "api", "repos/"+gh, "--jq", ".allow_merge_commit")
 	if err != nil {
 		return err
 	}
@@ -130,7 +130,7 @@ func landViaPR(p *Project, r *Runner, branch, title, body string, tags []string,
 			return err
 		}
 		f.Close()
-		if err := r.Step(p.Dir, fmt.Sprintf("gh pr create --base %s --head %s --title %s --body-file %s",
+		if err := ghStep(r, p, p.Dir, fmt.Sprintf("gh pr create --base %s --head %s --title %s --body-file %s",
 			p.DefaultBranch, branch, shellQuote(title), shellQuote(f.Name()))); err != nil {
 			return err
 		}
@@ -150,7 +150,7 @@ func landViaPR(p *Project, r *Runner, branch, title, body string, tags []string,
 	if err := waitChecks(p, num, url, timeout); err != nil {
 		return err
 	}
-	if err := r.Step(p.Dir, "gh pr merge "+num+" --merge"); err != nil {
+	if err := ghStep(r, p, p.Dir, "gh pr merge "+num+" --merge"); err != nil {
 		return fmt.Errorf("could not merge %s (does it need an approval?): %w", url, err)
 	}
 	if _, err := git(p.Dir, "fetch", "-q", "origin", p.DefaultBranch); err != nil {
@@ -224,7 +224,7 @@ func reuseBranch(p *Project, base, remote string, tags []string) (bool, error) {
 
 // findPR returns the number of the open PR from branch, or "".
 func findPR(p *Project, branch string) (string, error) {
-	return run(p.Dir, nil, "gh", "pr", "list", "--head", branch, "--state", "open", "--json", "number", "--jq", `.[0].number // ""`)
+	return ghRun(p, "pr", "list", "--head", branch, "--state", "open", "--json", "number", "--jq", `.[0].number // ""`)
 }
 
 // waitChecks polls the PR's checks until none is pending. A failed or
@@ -233,7 +233,7 @@ func findPR(p *Project, branch string) (string, error) {
 func waitChecks(p *Project, num, url string, timeout time.Duration) error {
 	start := time.Now()
 	for {
-		out, err := run(p.Dir, nil, "gh", "pr", "checks", num, "--json", "name,bucket", "--jq", `.[] | .bucket + " " + .name`)
+		out, err := ghRun(p, "pr", "checks", num, "--json", "name,bucket", "--jq", `.[] | .bucket + " " + .name`)
 		if err != nil && out == "" && !strings.Contains(err.Error(), "no checks reported") {
 			return err
 		}

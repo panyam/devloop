@@ -1067,7 +1067,7 @@ func ghRelease(p *Project, r *Runner, tag, v, notes string) error {
 	if semver.Prerelease(v) != "" {
 		cmd += " --prerelease"
 	}
-	return r.Step(p.Dir, cmd)
+	return ghStep(r, p, p.Dir, cmd)
 }
 
 // npmOrder sorts packages so each comes after the packages it depends on.
