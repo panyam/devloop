@@ -142,6 +142,12 @@ under `not_scanned:`, each with the first line of its error, and `apply` repeats
 above its table. `--carry` from a `--vuln` plan scans
 again.
 
+A project whose clone or `.dagbump.yaml` fails to load has no units. No plan can include it,
+and a release of a library it uses does not cascade into it. `plan` prints `! not loaded, left
+out of the plan:` with the error, the plan file lists it under `not_loaded:`, and `apply`
+repeats the count. `list` shows it with `ERROR:` in its notes, and `status` counts it as a
+clone warning.
+
 ## The manifest
 
 The manifest lists the projects, one clone each. dagbump reads `--manifest`, else
