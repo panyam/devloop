@@ -23,23 +23,23 @@ func TestGhEnvPerHost(t *testing.T) {
 	for remote, want := range map[string]string{
 		"ghe.example.com/acme/kit": "GH_ENTERPRISE_TOKEN=ent-token GH_HOST=ghe.example.com",
 		"github.com/acme/kit":      "GH_TOKEN=gh-token",
-		"gitlab.com/acme/kit":      "",
+		"gitlab.com/acme/kit":      "GLAB_NO_PROMPT=1",
 	} {
 		p := &Project{Name: "kit", Remote: remote, hosts: hosts}
-		env, err := p.ghEnv()
+		env, err := p.forgeEnv()
 		must(t, err)
 		if got := strings.Join(env, " "); got != want {
 			t.Errorf("%s: env = %q, want %q", remote, got, want)
 		}
 	}
 	p := &Project{Name: "kit", Remote: "ghe.example.com/acme/other", hosts: hosts}
-	_, err := p.ghEnv()
+	_, err := p.forgeEnv()
 	must(t, err)
 	if data, _ := os.ReadFile(count); string(data) != "x\n" {
 		t.Errorf("token_cmd ran %d times for one host, want once", strings.Count(string(data), "x"))
 	}
 	p = &Project{Name: "kit", Remote: "broken.example/acme/kit", hosts: hosts}
-	_, err = p.ghEnv()
+	_, err = p.forgeEnv()
 	if err == nil || !strings.Contains(err.Error(), "broken.example") || strings.Contains(err.Error(), "leaked-secret") {
 		t.Errorf("err = %v, want the host named and no command output", err)
 	}
@@ -48,8 +48,8 @@ func TestGhEnvPerHost(t *testing.T) {
 func TestManifestValidatesHosts(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "m.yml")
 	must(t, os.WriteFile(path, []byte("hosts:\n  ghe.example.com: {}\nprojects: []\n"), 0o644))
-	if _, err := LoadManifest(path); err == nil || !strings.Contains(err.Error(), "token_cmd") {
-		t.Errorf("err = %v, want token_cmd required", err)
+	if _, err := LoadManifest(path); err == nil || !strings.Contains(err.Error(), "token_cmd or a forge") {
+		t.Errorf("err = %v, want token_cmd or forge required", err)
 	}
 }
 

@@ -115,8 +115,12 @@ func LoadManifest(path string) (*Manifest, error) {
 		}
 	}
 	for _, h := range sortedKeys(m.Hosts) {
-		if strings.TrimSpace(m.Hosts[h].TokenCmd) == "" {
-			return nil, fmt.Errorf("%s: hosts.%s needs a token_cmd", path, h)
+		hc := m.Hosts[h]
+		if strings.TrimSpace(hc.TokenCmd) == "" && hc.Forge == "" {
+			return nil, fmt.Errorf("%s: hosts.%s needs a token_cmd or a forge", path, h)
+		}
+		if hc.Forge != "" && hc.Forge != "github" && hc.Forge != "gitlab" {
+			return nil, fmt.Errorf("%s: hosts.%s.forge %q must be github or gitlab", path, h, hc.Forge)
 		}
 	}
 	for _, f := range m.Freeze {

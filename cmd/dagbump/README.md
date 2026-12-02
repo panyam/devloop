@@ -201,8 +201,8 @@ updates don't count. A rerun goes on, so a large cascade can go out a few units 
 dagbump runs git, gh, go and npm as you would, so each one finds its credentials the usual way.
 
 - **git** fetch and push use your git credential helpers or ssh keys.
-- **gh** uses its own login. For a host that needs a different identity, such as a GitHub App
-  or a GitHub Enterprise Server, give the manifest a `token_cmd` for that host:
+- **gh** and **glab** use their own logins. For a host that needs a different identity, such as
+  a GitHub App or a GitHub Enterprise Server, give the manifest a `token_cmd` for that host:
 
   ```yaml
   hosts:
@@ -210,11 +210,18 @@ dagbump runs git, gh, go and npm as you would, so each one finds its credentials
       token_cmd: your-app-token-helper   # any command that prints a token
     ghe.example.com:
       token_cmd: op read op://ci/ghe/token
+    git.corp.example:
+      forge: gitlab                    # a self-hosted GitLab
   ```
 
-  dagbump runs a host's `token_cmd` once per run, the first time a repo on that host calls gh,
-  and never prints the token. gh gets it as `GH_TOKEN` for github.com and `*.ghe.com`, and as
-  `GH_ENTERPRISE_TOKEN` with `GH_HOST` for any other host. `status --post` uses gh's own login.
+  dagbump runs a host's `token_cmd` once per run, the first time a repo on that host calls gh
+  or glab, and never prints the token. gh gets it as `GH_TOKEN` for github.com and `*.ghe.com`, and as
+  `GH_ENTERPRISE_TOKEN` with `GH_HOST` for any other GitHub host. glab gets `GITLAB_TOKEN` with
+  `GITLAB_HOST`, and `GLAB_NO_PROMPT=1` on every call. `status --post` uses gh's own login.
+- **The forge** is GitLab for gitlab.com and GitHub for any other host. A self-hosted GitLab sets
+  `forge: gitlab` under its host, with or without a `token_cmd`. On GitLab a merge request takes
+  the place of a PR, and its head pipeline takes the place of the checks. GitLab has no
+  prerelease flag, so a prerelease version gets an ordinary release there.
 - **The Go proxy wait** reads `GOPROXY`, `GONOPROXY` and `GOPRIVATE` from `go env`, so a private
   proxy such as Athens or Artifactory works. Credentials come from `$NETRC` or `~/.netrc`, the
   file the go command reads, or from a `user:pass@` in the `GOPROXY` URL. A 401 or 403 stops
@@ -490,7 +497,7 @@ dependency lags, or when nothing is unreleased. With a `.dagbump.yaml` it runs t
    Polls of one module back off from 15s to 1m. Each first request makes the proxy fetch the
    repo from GitHub. A burst of them can get one refused, and the proxy then caches that failure
    for that module alone (issue 47).
-10. Run `gh release create`, then the `post_release` hooks. The release comes after the proxy
+10. Create the forge release (`gh release create`, or `glab release create` on GitLab), then the `post_release` hooks. The release comes after the proxy
     wait, so a workflow on `release: published` starts once every module serves. When the wait
     times out, dagbump still creates the release and then reports the error.
 
@@ -514,9 +521,10 @@ through a pull request instead:
    PR opens against the default branch with the notes as its body.
 3. dagbump waits up to `--pr-timeout` (default 30m) for the PR's checks. A PR with no checks
    after a minute counts as passing.
-4. It merges with `gh pr merge --merge`. A merge commit keeps the PR's commits, so the local
-   tags still point at commits on the default branch. Squash and rebase merges would not, so
-   PR mode refuses a repo with merge commits turned off.
+4. It merges with a merge commit (`gh pr merge --merge`, or `glab mr merge` on GitLab). A merge
+   commit keeps the PR's commits, so the local tags still point at commits on the default
+   branch. Squash and rebase merges would not, so PR mode refuses a GitHub repo with merge
+   commits turned off, or a GitLab project whose merge method is fast-forward.
 5. The local branch fast-forwards to the merge, and steps 7 to 9 push the tags and publish.
 
 Checks run on the updated dependencies before any tag goes out (issue 25).
@@ -528,7 +536,7 @@ moves the tags onto them and skips the push, so the PR keeps its checks and appr
 `apply`, a unit in PR mode stays `pending` until its PR merges, so a rerun redoes the update.
 
 PR mode needs a `.dagbump.yaml`, since the make-target path tags inside `make tag`. It needs
-a github.com origin and the `gh` CLI.
+a github.com origin and the `gh` CLI, or a GitLab origin and the `glab` CLI.
 
 `update` and `release` set GOPRIVATE to the projects' module paths. `go mod tidy` then
 resolves a tag pushed a moment ago, without waiting for proxy.golang.org. npm specs that start
