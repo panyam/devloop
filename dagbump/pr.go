@@ -48,15 +48,6 @@ func prBranch(u *Unit, v string) string {
 	return "dagbump/" + u.Name + "-" + v
 }
 
-// githubRepo returns owner/name for p's origin on github.com.
-func githubRepo(p *Project) (string, error) {
-	parts := strings.Split(p.Remote, "/")
-	if len(parts) != 3 || parts[0] != "github.com" {
-		return "", fmt.Errorf("PR mode needs a github.com origin; %s has %q", p.Name, p.Remote)
-	}
-	return parts[1] + "/" + parts[2], nil
-}
-
 // landViaPR puts the commits between origin's default branch and HEAD on
 // the default branch through a PR, in place of a direct push. It pushes them
 // to branch, opens a PR (or reuses the open one), waits for the checks,
@@ -70,16 +61,16 @@ func githubRepo(p *Project) (string, error) {
 // On any failure it deletes tags and resets the local branch to origin's,
 // with the PR left open, so a rerun starts from the planned commit.
 func landViaPR(p *Project, r *Runner, branch, title, body string, tags []string, opts *PROptions) (err error) {
-	gh, err := githubRepo(p)
-	if err != nil {
+	f := forgeFor(p)
+	if _, err := f.Repo(p); err != nil {
 		return err
 	}
 	base := "origin/" + p.DefaultBranch
 	if r.DryRun {
 		r.Note("PR mode: push to %s, open a PR into %s, wait for checks, merge with a merge commit", branch, p.DefaultBranch)
 		_ = r.Step(p.Dir, "git push --force-with-lease origin HEAD:refs/heads/"+branch)
-		_ = ghStep(r, p, p.Dir, fmt.Sprintf("gh pr create --base %s --head %s --title %s --body-file <notes>", p.DefaultBranch, branch, shellQuote(title)))
-		_ = ghStep(r, p, p.Dir, "gh pr merge <n> --merge")
+		_ = f.CreatePR(r, p, p.DefaultBranch, branch, title, "<notes>")
+		_ = f.MergePR(r, p, "<n>")
 		_ = r.Step(p.Dir, "git merge --ff-only "+base)
 		return nil
 	}
@@ -97,12 +88,8 @@ func landViaPR(p *Project, r *Runner, branch, title, body string, tags []string,
 		err = fmt.Errorf("%w (reset %s to %s and removed its local tags; rerun to resume)", err, p.Name, base)
 	}()
 
-	allow, err := ghRun(p, "api", "repos/"+gh, "--jq", ".allow_merge_commit")
-	if err != nil {
+	if err := f.CheckMergeCommits(p); err != nil {
 		return err
-	}
-	if allow != "true" {
-		return fmt.Errorf("PR mode merges with a merge commit, and %s does not allow them; turn on \"Allow merge commits\" in its settings", gh)
 	}
 
 	_, _ = git(p.Dir, "fetch", "-q", "origin", "+refs/heads/"+branch+":refs/remotes/origin/"+branch)
@@ -116,41 +103,40 @@ func landViaPR(p *Project, r *Runner, branch, title, body string, tags []string,
 		return err
 	}
 
-	num, err := findPR(p, branch)
+	num, err := f.FindPR(p, branch)
 	if err != nil {
 		return err
 	}
 	if num == "" {
-		f, err := os.CreateTemp("", "dagbump-pr-*.md")
+		bf, err := os.CreateTemp("", "dagbump-pr-*.md")
 		if err != nil {
 			return err
 		}
-		defer os.Remove(f.Name())
-		if _, err := f.WriteString(body); err != nil {
+		defer os.Remove(bf.Name())
+		if _, err := bf.WriteString(body); err != nil {
 			return err
 		}
-		f.Close()
-		if err := ghStep(r, p, p.Dir, fmt.Sprintf("gh pr create --base %s --head %s --title %s --body-file %s",
-			p.DefaultBranch, branch, shellQuote(title), shellQuote(f.Name()))); err != nil {
+		bf.Close()
+		if err := f.CreatePR(r, p, p.DefaultBranch, branch, title, bf.Name()); err != nil {
 			return err
 		}
-		if num, err = findPR(p, branch); err != nil {
+		if num, err = f.FindPR(p, branch); err != nil {
 			return err
 		}
 		if num == "" {
 			return fmt.Errorf("opened a PR for %s but cannot find it", branch)
 		}
 	}
-	url := fmt.Sprintf("https://github.com/%s/pull/%s", gh, num)
+	url := f.PRURL(p, num)
 	timeout := opts.Timeout
 	if timeout == 0 {
 		timeout = DefaultPRTimeout
 	}
 	r.Note("waiting up to %s for checks on %s", timeout, url)
-	if err := waitChecks(p, num, url, timeout); err != nil {
+	if err := waitChecks(f, p, num, url, timeout); err != nil {
 		return err
 	}
-	if err := ghStep(r, p, p.Dir, "gh pr merge "+num+" --merge"); err != nil {
+	if err := f.MergePR(r, p, num); err != nil {
 		return fmt.Errorf("could not merge %s (does it need an approval?): %w", url, err)
 	}
 	if _, err := git(p.Dir, "fetch", "-q", "origin", p.DefaultBranch); err != nil {
@@ -222,37 +208,22 @@ func reuseBranch(p *Project, base, remote string, tags []string) (bool, error) {
 	return true, nil
 }
 
-// findPR returns the number of the open PR from branch, or "".
-func findPR(p *Project, branch string) (string, error) {
-	return ghRun(p, "pr", "list", "--head", branch, "--state", "open", "--json", "number", "--jq", `.[0].number // ""`)
-}
-
 // waitChecks polls the PR's checks until none is pending. A failed or
 // cancelled check is an error, and so is a check still pending at timeout.
 // A PR with no checks at all after noChecksGrace counts as passing.
-func waitChecks(p *Project, num, url string, timeout time.Duration) error {
+func waitChecks(f Forge, p *Project, num, url string, timeout time.Duration) error {
 	start := time.Now()
 	for {
-		out, err := ghRun(p, "pr", "checks", num, "--json", "name,bucket", "--jq", `.[] | .bucket + " " + .name`)
-		if err != nil && out == "" && !strings.Contains(err.Error(), "no checks reported") {
+		pending, failed, any, err := f.Checks(p, num)
+		if err != nil {
 			return err
-		}
-		pending, failed := 0, []string{}
-		for _, line := range strings.Split(out, "\n") {
-			bucket, name, _ := strings.Cut(strings.TrimSpace(line), " ")
-			switch bucket {
-			case "fail", "cancel":
-				failed = append(failed, name)
-			case "pending":
-				pending++
-			}
 		}
 		switch {
 		case len(failed) > 0:
 			return fmt.Errorf("checks failed on %s: %s", url, strings.Join(failed, ", "))
-		case out == "" && time.Since(start) >= noChecksGrace:
+		case !any && time.Since(start) >= noChecksGrace:
 			return nil
-		case out != "" && pending == 0:
+		case any && pending == 0:
 			return nil
 		case time.Since(start) >= timeout:
 			return fmt.Errorf("checks still running on %s after %s", url, timeout)

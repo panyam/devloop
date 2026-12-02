@@ -1020,7 +1020,7 @@ func (g *Graph) releaseNative(u *Unit, r *Runner, rp *ReleasePlan, notes string,
 	// on release: published finds every module served.
 	waitErr := waitProxy(proxyMods(rp.Modules, v), r, opts.ProxyWait)
 	if c.Publish.GitHubRelease == nil || *c.Publish.GitHubRelease {
-		if err := ghRelease(p, r, rp.Tags[0], v, notes); err != nil {
+		if err := forgeFor(p).Release(r, p, rp.Tags[0], v, notes); err != nil {
 			return err
 		}
 	}
@@ -1055,19 +1055,6 @@ func pushTagsOnly(p *Project, r *Runner, tags []string) error {
 		return r.Step(p.Dir, "git push origin "+strings.Join(tags[1:], " "))
 	}
 	return nil
-}
-
-func ghRelease(p *Project, r *Runner, tag, v, notes string) error {
-	cmd := fmt.Sprintf("gh release view %s >/dev/null 2>&1 || gh release create %s --verify-tag --title %s", tag, tag, tag)
-	if notes != "" {
-		cmd += " --notes-file " + shellQuote(notes)
-	} else {
-		cmd += " --generate-notes"
-	}
-	if semver.Prerelease(v) != "" {
-		cmd += " --prerelease"
-	}
-	return ghStep(r, p, p.Dir, cmd)
 }
 
 // npmOrder sorts packages so each comes after the packages it depends on.
@@ -1203,7 +1190,7 @@ func (g *Graph) releaseMake(u *Unit, r *Runner, v, notes string, opts ReleaseOpt
 		}
 	}
 	waitErr := waitProxy(proxyMods(tagged, v), r, opts.ProxyWait)
-	if err := ghRelease(p, r, v, v, notes); err != nil {
+	if err := forgeFor(p).Release(r, p, v, v, notes); err != nil {
 		return nil, err
 	}
 	return rp, waitErr
