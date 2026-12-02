@@ -1,5 +1,17 @@
 # Devloop Release Notes
 
+## [v0.3.2] - 2026-12-01
+
+This release adds security releases to dagbump: plan --vuln seeds a plan from vulnerability findings, and apply checks every dependency update before it commits.
+
+### Added
+
+- `dagbump plan --vuln` scans each manifest repo with govulncheck and npm, pnpm or yarn audits, and seeds the plan with the units that have findings. `--vuln-severity` sets the lowest npm advisory severity, moderate by default (issue 41, PR 52).
+- Units with security findings sort first in their wave, and their commit subject names the advisory IDs (PR 52).
+- yarn v1 and yarn 2+ audits for `plan --vuln`. yarn v1 fixes direct dependencies only, and reports transitive advisories as notes (issue 53, PR 54).
+- The plan file lists folders the scan could not read under `not_scanned`, and `apply` prints their count (issue 53, PR 54).
+- `apply` runs a check step after each dependency update, with `CI=true`. `--check-level` picks `test` (the default) or `build` (issue 25, PR 51).
+
 ## [v0.3.1] - 2026-12-01
 
 This release lets npm-only apps join a dagbump plan when their package.json is private.
