@@ -1,6 +1,8 @@
 package dagbump
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -19,6 +21,9 @@ const RepoConfigFile = ".dagbump.yaml"
 // under units. The first unit is the main unit: it carries the root tag and
 // takes every module and package no other unit claims.
 type RepoConfig struct {
+	// Extends lists preset files merged under this one, in order. A
+	// relative path is relative to the file that names it.
+	Extends    []string `yaml:"extends,omitempty"`
 	UnitConfig `yaml:",inline"`
 	// Kind is lib or app for the whole repo; empty means auto.
 	Kind string `yaml:"kind,omitempty"`
@@ -36,7 +41,23 @@ type RepoConfig struct {
 	// app, since a bundler builds devDependencies into it, and false for a
 	// lib, whose users never install them.
 	NpmDevDeps *bool `yaml:"npm_dev_deps,omitempty"`
+
+	presets []Preset
 }
+
+// Preset is one file that extends pulled in, with a hash of its contents
+// at load time. apply compares the hashes with the plan's.
+type Preset struct {
+	Path string
+	Hash string
+}
+
+// Presets returns every preset the config extends, nested ones included,
+// in the order they were read.
+func (c *RepoConfig) Presets() []Preset { return c.presets }
+
+// maxExtendsDepth bounds a chain of presets extending presets.
+const maxExtendsDepth = 5
 
 // UnitConfig is one version line: the modules and packages tagged together.
 type UnitConfig struct {
@@ -123,38 +144,143 @@ func LoadRepoConfig(dir string) (*RepoConfig, error) {
 		return nil, err
 	}
 	c := &RepoConfig{}
-	if err := yaml.Unmarshal(data, c); err != nil {
+	node, err := loadConfigNode(filepath.Join(dir, RepoConfigFile), data, nil, &c.presets)
+	if err != nil {
+		return nil, err
+	}
+	if err := node.Decode(c); err != nil {
 		return nil, fmt.Errorf("%s: %w", RepoConfigFile, err)
 	}
-	if len(c.Units) > 0 && (len(c.Modules) > 0 || len(c.Npm) > 0) {
-		return nil, fmt.Errorf("%s: put modules and npm either at the top level or under units, not both", RepoConfigFile)
-	}
-	if err := c.Tools.validate(RepoConfigFile); err != nil {
+	if err := c.validate(RepoConfigFile); err != nil {
 		return nil, err
+	}
+	return c, nil
+}
+
+// validate checks field values, naming the file they came from.
+func (c *RepoConfig) validate(name string) error {
+	if len(c.Units) > 0 && (len(c.Modules) > 0 || len(c.Npm) > 0) {
+		return fmt.Errorf("%s: put modules and npm either at the top level or under units, not both", name)
+	}
+	if err := c.Tools.validate(name); err != nil {
+		return err
 	}
 	for _, u := range c.AllUnits() {
 		switch u.Versioning {
 		case "", "lockstep", "changed":
 		default:
-			return nil, fmt.Errorf("%s: versioning %q must be lockstep or changed", RepoConfigFile, u.Versioning)
+			return fmt.Errorf("%s: versioning %q must be lockstep or changed", name, u.Versioning)
 		}
 		switch u.PinFollowers {
 		case "", "root", "all", "none":
 		default:
-			return nil, fmt.Errorf("%s: pin_followers %q must be root, all or none", RepoConfigFile, u.PinFollowers)
+			return fmt.Errorf("%s: pin_followers %q must be root, all or none", name, u.PinFollowers)
 		}
 		for _, f := range u.VersionFiles {
 			if err := f.validate(); err != nil {
-				return nil, fmt.Errorf("%s: version_files: %w", RepoConfigFile, err)
+				return fmt.Errorf("%s: version_files: %w", name, err)
 			}
 		}
 		switch u.Publish.Npm {
 		case "", "direct", "ci", "none":
 		default:
-			return nil, fmt.Errorf("%s: publish.npm %q must be direct, ci or none", RepoConfigFile, u.Publish.Npm)
+			return fmt.Errorf("%s: publish.npm %q must be direct, ci or none", name, u.Publish.Npm)
 		}
 	}
-	return c, nil
+	return nil
+}
+
+// loadConfigNode parses one config file and merges it over the presets
+// it extends. chain holds the files that led here, for cycle and depth
+// checks; presets collects every preset read.
+func loadConfigNode(path string, data []byte, chain []string, presets *[]Preset) (*yaml.Node, error) {
+	name := RepoConfigFile
+	if len(chain) > 0 {
+		name = CompactPath(path)
+	}
+	var doc yaml.Node
+	if err := yaml.Unmarshal(data, &doc); err != nil {
+		return nil, fmt.Errorf("%s: %w", name, err)
+	}
+	root := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+	if len(doc.Content) > 0 {
+		root = doc.Content[0]
+	}
+	if root.Kind != yaml.MappingNode {
+		return nil, fmt.Errorf("%s: want a mapping of config fields", name)
+	}
+	var own RepoConfig
+	if err := root.Decode(&own); err != nil {
+		return nil, fmt.Errorf("%s: %w", name, err)
+	}
+	if err := own.validate(name); err != nil {
+		return nil, err
+	}
+	merged := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+	for _, e := range own.Extends {
+		if len(chain) >= maxExtendsDepth {
+			return nil, fmt.Errorf("%s: extends goes deeper than %d presets", name, maxExtendsDepth)
+		}
+		p := ExpandPath(e)
+		if !filepath.IsAbs(p) {
+			p = filepath.Join(filepath.Dir(path), p)
+		}
+		for _, prev := range append(chain, path) {
+			if prev == p {
+				return nil, fmt.Errorf("%s: extends %s makes a cycle", name, CompactPath(p))
+			}
+		}
+		d, err := os.ReadFile(p)
+		if err != nil {
+			return nil, fmt.Errorf("%s: extends %s: %w", name, e, err)
+		}
+		sum := sha256.Sum256(d)
+		*presets = append(*presets, Preset{Path: p, Hash: hex.EncodeToString(sum[:6])})
+		base, err := loadConfigNode(p, d, append(append([]string{}, chain...), path), presets)
+		if err != nil {
+			return nil, err
+		}
+		merged = mergeNodes(merged, base)
+	}
+	if len(chain) > 0 {
+		root = withoutKey(root, "extends")
+	}
+	return mergeNodes(merged, root), nil
+}
+
+// mergeNodes lays mapping src over mapping dst: a key in both whose values
+// are both mappings merges key by key; any other key in src replaces dst's.
+func mergeNodes(dst, src *yaml.Node) *yaml.Node {
+	out := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", Content: append([]*yaml.Node{}, dst.Content...)}
+	for i := 0; i+1 < len(src.Content); i += 2 {
+		k, v := src.Content[i], src.Content[i+1]
+		found := false
+		for j := 0; j+1 < len(out.Content); j += 2 {
+			if out.Content[j].Value != k.Value {
+				continue
+			}
+			if old := out.Content[j+1]; old.Kind == yaml.MappingNode && v.Kind == yaml.MappingNode {
+				v = mergeNodes(old, v)
+			}
+			out.Content[j+1] = v
+			found = true
+			break
+		}
+		if !found {
+			out.Content = append(out.Content, k, v)
+		}
+	}
+	return out
+}
+
+func withoutKey(m *yaml.Node, key string) *yaml.Node {
+	out := &yaml.Node{Kind: m.Kind, Tag: m.Tag}
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		if m.Content[i].Value != key {
+			out.Content = append(out.Content, m.Content[i], m.Content[i+1])
+		}
+	}
+	return out
 }
 
 // VersionFile is one version_files entry. In YAML it is either a string

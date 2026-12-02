@@ -808,7 +808,7 @@ func (g *Graph) releaseNative(u *Unit, r *Runner, rp *ReleasePlan, notes string,
 				return fmt.Errorf("version_files %s: match `%s` matches nothing", file, vf.Match)
 			}
 			jsonFiles[file] = data
-			r.Note("set %s (%d matches) to %s", file, n, strings.TrimPrefix(v, "v"))
+			r.Note("set %s (%s) to %s", file, plural(n, "match", "matches"), strings.TrimPrefix(v, "v"))
 			continue
 		}
 		old, err := readJSONString(data, key)

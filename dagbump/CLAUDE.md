@@ -46,3 +46,6 @@ config change.
   a file a step creates needs its own `git add` (issue 55).
 - A project whose `.dagbump.yaml` fails to load has no units. `Get` and `SeedsFor` return its
   `LoadErr`, so `release` and `plan` name the config error (issue 39).
+- `extends` presets merge as YAML nodes in `loadConfigNode`, before `RepoConfig` is decoded, so
+  a new config field gets the merge rules for free. `apply` compares preset hashes with the plan's
+  (issue 38).
