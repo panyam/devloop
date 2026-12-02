@@ -1,5 +1,15 @@
 # Devloop Release Notes
 
+## [v0.3.3] - 2026-12-02
+
+This release keeps pnpm security fixes inside the installed major, and commits the overrides file they need.
+
+### Fixed
+
+- `plan --vuln` drops a pnpm advisory whose fix needs a new major, or that names no fixed version, and prints a note instead. Each installed version of a package is judged on its own (issue 55, PR 56).
+- `apply` writes pnpm security fixes as overrides in `pnpm-workspace.yaml`, one per package and caret range, instead of running `pnpm audit --fix`. The fix commit adds the file when it is new, and the update stops on pnpm 9 and earlier (issue 55, PR 56).
+- yarn v1 treats a fix from 0.x to the next 0.y as a new major, as npm's caret does (PR 56).
+
 ## [v0.3.2] - 2026-12-01
 
 This release adds security releases to dagbump: plan --vuln seeds a plan from vulnerability findings, and apply checks every dependency update before it commits.
