@@ -712,7 +712,7 @@ type planNodeView struct {
 
 func planCmd() *cobra.Command {
 	var changed, write, vuln bool
-	var exclude []string
+	var exclude, notScanned []string
 	var out, carry, severity string
 	c := &cobra.Command{
 		Use:   "plan [projects or units...]",
@@ -764,14 +764,13 @@ dependency update. A plan carried from a --vuln plan scans again.`,
 				return fmt.Errorf("name the projects to start from, or pass --changed or --vuln")
 			}
 			if vuln {
-				var failed []string
-				if opts.Security, failed, err = g.ScanVulns(dagbump.VulnOptions{MinSeverity: severity, Out: os.Stderr}); err != nil {
+				if opts.Security, notScanned, err = g.ScanVulns(dagbump.VulnOptions{MinSeverity: severity, Out: os.Stderr}); err != nil {
 					return err
 				}
-				for _, f := range failed {
+				for _, f := range notScanned {
 					fmt.Fprintf(os.Stderr, "! not scanned: %s\n", f)
 				}
-				fmt.Fprintf(os.Stderr, "%d unit(s) can fix a finding; %d folder(s) not scanned\n", len(opts.Security), len(failed))
+				fmt.Fprintf(os.Stderr, "%d unit(s) can fix a finding; %d folder(s) not scanned\n", len(opts.Security), len(notScanned))
 			}
 			plan, err := g.Plan(opts)
 			if err != nil {
@@ -782,7 +781,7 @@ dependency update. A plan carried from a --vuln plan scans again.`,
 				if pf, err = g.NewPlanFile(plan, args, changed); err != nil {
 					return err
 				}
-				pf.Vuln = vuln
+				pf.Vuln, pf.NotScanned = vuln, notScanned
 			}
 			if old != nil {
 				for _, msg := range pf.CarryFrom(old, old.Path()) {
@@ -996,6 +995,9 @@ Without --dry-run or --yes it only checks the plan and prints the releases.`,
 					dash(strings.Join(pu.Only, ",")), pu.Status)
 			}
 			w.Flush()
+			if len(pf.NotScanned) > 0 {
+				fmt.Printf("\n! plan --vuln could not scan %d folder(s); see not_scanned in %s\n", len(pf.NotScanned), path)
+			}
 			if len(problems) > 0 {
 				return fmt.Errorf("%s is not ready:\n  %s", path, strings.Join(problems, "\n  "))
 			}

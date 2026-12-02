@@ -2,6 +2,7 @@ package dagbump
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -193,5 +194,102 @@ func TestUpdateAppliesSecurityFixes(t *testing.T) {
 		"$ npm audit fix --omit=dev", "$ go vet ./...", "$ go test ./...", "git commit")
 	if want := "deps: fix GHSA-35jh-r3h4-6jhm, GO-2021-0113, GO-2022-1059, 1 more"; subject != want {
 		t.Errorf("subject = %q, want %q", subject, want)
+	}
+}
+
+// yarnAuditJSON is trimmed from a real yarn 1.22.22 audit --json run, plus a
+// transitive advisory and one whose fix is a major bump.
+const yarnAuditJSON = `{"type":"auditAdvisory","data":{"resolution":{"id":1106913,"path":"lodash"},"advisory":{"findings":[{"version":"4.17.15","paths":["lodash"]}],"module_name":"lodash","severity":"high","github_advisory_id":"GHSA-35jh-r3h4-6jhm","patched_versions":">=4.17.21"}}}
+{"type":"auditAdvisory","data":{"resolution":{"id":1106920,"path":"lodash"},"advisory":{"findings":[{"version":"4.17.15","paths":["lodash"]}],"module_name":"lodash","severity":"high","github_advisory_id":"GHSA-p6mc-m468-83gw","patched_versions":">=4.17.19"}}}
+{"type":"auditAdvisory","data":{"resolution":{"id":3,"path":"body-parser>qs"},"advisory":{"findings":[{"version":"6.7.0"}],"module_name":"qs","severity":"high","github_advisory_id":"GHSA-hrpp-h998-j3pp","patched_versions":">=6.7.3"}}}
+{"type":"auditAdvisory","data":{"resolution":{"id":4,"path":"old"},"advisory":{"findings":[{"version":"1.2.0"}],"module_name":"old","severity":"high","github_advisory_id":"GHSA-majr-0000-0000","patched_versions":">=2.0.0"}}}
+{"type":"auditSummary","data":{"vulnerabilities":{"high":4}}}
+`
+
+// yarnBerryAuditJSON is trimmed from a real yarn 4.9.1 npm audit --json run.
+const yarnBerryAuditJSON = `{"value":"lodash","children":{"ID":1106913,"Issue":"Command Injection in lodash","URL":"https://github.com/advisories/GHSA-35jh-r3h4-6jhm","Severity":"high","Vulnerable Versions":"<4.17.21","Tree Versions":["4.17.15"],"Dependents":["x@workspace:."]}}
+{"value":"lodash","children":{"ID":1108258,"Issue":"ReDoS in lodash","URL":"https://github.com/advisories/GHSA-29mw-wpgm-hmr9","Severity":"low","Vulnerable Versions":">=4.0.0 <4.17.21","Tree Versions":["4.17.15"],"Dependents":["x@workspace:."]}}
+`
+
+func TestParseYarnAudits(t *testing.T) {
+	fs, notes, err := parseYarnAudit(yarnAuditJSON, "web", "moderate")
+	must(t, err)
+	if got, want := findingStrings(fs), "npm:web:GHSA-35jh-r3h4-6jhm in lodash 4.17.15, fixed in >=4.17.21; npm:web:GHSA-p6mc-m468-83gw in lodash 4.17.15, fixed in >=4.17.19"; got != want {
+		t.Errorf("yarn v1 findings = %s\nwant %s", got, want)
+	}
+	if n := strings.Join(notes, "\n"); !strings.Contains(n, "GHSA-hrpp-h998-j3pp in qs (through body-parser>qs) needs resolutions") ||
+		!strings.Contains(n, "GHSA-majr-0000-0000 in old 1.2.0: the fix (>=2.0.0) is not in the same major") {
+		t.Errorf("yarn v1 notes:\n%s", n)
+	}
+	fs, err = parseYarnBerryAudit(yarnBerryAuditJSON, "", "moderate")
+	must(t, err)
+	if got, want := findingStrings(fs), "npm:.:GHSA-35jh-r3h4-6jhm in lodash 4.17.15"; got != want || fs[0].Tool != "yarn-berry" {
+		t.Errorf("yarn berry findings = %s (tool %s)\nwant %s", got, fs[0].Tool, want)
+	}
+}
+
+func TestYarnSecuritySteps(t *testing.T) {
+	g := svcFixture(t)
+	svc, _ := g.Get("svc")
+	v1, _, err := parseYarnAudit(yarnAuditJSON, "web", "moderate")
+	must(t, err)
+	berry, err := parseYarnBerryAudit(yarnBerryAuditJSON, "app", "moderate")
+	must(t, err)
+	var got []string
+	for _, st := range securitySteps(svc, append(v1, berry...)) {
+		got = append(got, st[0]+": "+st[1])
+	}
+	// yarn v1 moves lodash to the highest floor any advisory needs.
+	if want := "app: yarn up -R lodash; web: yarn upgrade 'lodash@^4.17.21'"; strings.Join(got, "; ") != want {
+		t.Errorf("steps = %q\nwant %q", strings.Join(got, "; "), want)
+	}
+}
+
+func TestScanYarnBerry(t *testing.T) {
+	root := t.TempDir()
+	repo(t, root, "web", map[string]string{
+		"package.json": `{"name": "web", "private": true, "dependencies": {"lodash": "^4.17.15"}}` + "\n",
+		"yarn.lock":    "__metadata:\n  version: 8\n\n\"lodash@npm:^4.17.15\":\n  version: 4.17.15\n",
+	})
+	g, err := BuildGraph(manifestFor(t, root))
+	must(t, err)
+	bin := t.TempDir()
+	must(t, os.WriteFile(filepath.Join(bin, "audit.json"), []byte(yarnBerryAuditJSON), 0o644))
+	must(t, os.WriteFile(filepath.Join(bin, "yarn"), []byte("#!/bin/sh\n[ \"$1 $2\" = 'npm audit' ] || exit 9\ncat "+filepath.Join(bin, "audit.json")+"\nexit 1\n"), 0o755))
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	got, failed, err := g.ScanVulns(VulnOptions{})
+	must(t, err)
+	if s := findingStrings(got["web"]); s != "npm:.:GHSA-35jh-r3h4-6jhm in lodash 4.17.15" || len(failed) > 0 {
+		t.Errorf("scan = %s, failed = %v", s, failed)
+	}
+}
+
+func TestErrorLine(t *testing.T) {
+	err := errors.New(`sh -c go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 -format json ./... (in ~/projects/sdl/main): exit status 1: govulncheck: loading packages: 
+There are errors with the provided package patterns:
+
+cmd/sdl/commands/serve.go:11:2: github.com/panyam/goapplib@v0.0.34: replacement directory ./locallinks/newstack/goapplib/main does not exist
+web/server/template_setup.go:5:2: github.com/panyam/templar@v0.0.32: replacement directory ./locallinks/newstack/templar/main does not exist`)
+	if got, want := errorLine(err), "cmd/sdl/commands/serve.go:11:2: github.com/panyam/goapplib@v0.0.34: replacement directory ./locallinks/newstack/goapplib/main does not exist"; got != want {
+		t.Errorf("errorLine = %q\nwant %q", got, want)
+	}
+}
+
+func TestPlanFileRecordsNotScanned(t *testing.T) {
+	m := cascadeFixture(t)
+	g, err := BuildGraph(m)
+	must(t, err)
+	base, _ := g.Get("base")
+	plan, err := g.Plan(PlanOptions{Seeds: []*Unit{base}})
+	must(t, err)
+	pf, err := g.NewPlanFile(plan, []string{"base"}, false)
+	must(t, err)
+	pf.Vuln, pf.NotScanned = true, []string{"govulncheck in ~/x: missing go.sum entry"}
+	path := filepath.Join(t.TempDir(), "dagbump.plan")
+	must(t, pf.Save(path))
+	back, err := LoadPlanFile(path)
+	must(t, err)
+	if !back.Vuln || strings.Join(back.NotScanned, ";") != "govulncheck in ~/x: missing go.sum entry" {
+		t.Errorf("reloaded vuln = %v, not_scanned = %v", back.Vuln, back.NotScanned)
 	}
 }

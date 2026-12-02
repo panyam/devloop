@@ -85,8 +85,20 @@ in the manifest:
 - Go: `govulncheck` in each module the unit tags. dagbump runs it as
   `go run golang.org/x/vuln/cmd/govulncheck@v1.10.0`, so it builds with the Go on PATH.
   `DAGBUMP_GOVULNCHECK` replaces the command.
-- npm: `npm audit --omit=dev` or `pnpm audit --prod` in each lockfile folder. Private packages in
-  a lib are skipped, as in a plan. yarn is not supported yet.
+- npm: each lockfile folder's own audit, for production dependencies only. Private packages in
+  a lib are skipped, as in a plan.
+
+  | Tool | Scan | Fix |
+  |---|---|---|
+  | npm | `npm audit --omit=dev` | `npm audit fix --omit=dev` |
+  | pnpm | `pnpm audit --prod` | `pnpm audit --fix --prod && pnpm install` |
+  | yarn v1 | `yarn audit --groups dependencies` | `yarn upgrade <pkg>@^<fixed>` |
+  | yarn 2+ | `yarn npm audit --environment production --recursive` | `yarn up -R <pkg>` |
+
+  yarn v1 can't move a transitive package without `resolutions` in package.json, and dagbump
+  doesn't write those. So for yarn v1, only a direct dependency whose fix stays in its major
+  counts. The scan prints a note for each one it leaves. yarn 2+ reports no fixed version, so
+  `yarn up -R` moves the package as far as the declared ranges allow.
 
 It keeps the findings a unit can fix:
 
@@ -114,11 +126,13 @@ security:
 
 - Go: `go get <module>@<fixed>`, with the highest fixed version any finding needs. A standard
   library finding runs `go get toolchain@go<fixed>`.
-- npm: `npm audit fix --omit=dev`, or `pnpm audit --fix --prod && pnpm install`.
+- npm: the fix command from the table above, once per lockfile folder.
 
 The commit reads `deps: fix GO-2021-0113, ...`. Within a wave, units with findings run first.
 The notes prompt asks for a Security section listing each advisory. A folder that fails to scan
-prints `! not scanned:` and the rest of the scan goes on. `--carry` from a `--vuln` plan scans
+prints `! not scanned:` and the rest of the scan goes on. The plan file lists those folders
+under `not_scanned:`, each with the first line of its error, and `apply` repeats the count
+above its table. `--carry` from a `--vuln` plan scans
 again.
 
 ## The manifest

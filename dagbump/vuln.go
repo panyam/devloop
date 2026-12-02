@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"golang.org/x/mod/semver"
@@ -26,6 +27,8 @@ type Finding struct {
 	// Fixed is the first fixed version, when the scanner names one.
 	Fixed    string `yaml:"fixed,omitempty" json:"fixed,omitempty"`
 	Severity string `yaml:"severity,omitempty" json:"severity,omitempty"`
+	// Tool is the npm tool that fixes it: npm, pnpm, yarn (v1) or yarn-berry.
+	Tool string `yaml:"tool,omitempty" json:"tool,omitempty"`
 }
 
 func (f Finding) String() string {
@@ -107,7 +110,7 @@ func (g *Graph) ScanVulns(opts VulnOptions) (map[string][]Finding, []string, err
 				fs, err = parseGovulncheck(data, m, ours)
 			}
 			if err != nil {
-				failed = append(failed, fmt.Sprintf("govulncheck in %s: %v", CompactPath(filepath.Join(u.Project.Dir, m.Dir)), err))
+				failed = append(failed, fmt.Sprintf("govulncheck in %s: %s", CompactPath(filepath.Join(u.Project.Dir, m.Dir)), errorLine(err)))
 				continue
 			}
 			// A lib's toolchain line does not reach the Go its users build
@@ -150,12 +153,29 @@ func (g *Graph) ScanVulns(opts VulnOptions) (map[string][]Finding, []string, err
 				if data, err = runShell(n.LockDir, nil, "pnpm audit --json --prod"); err == nil {
 					fs, err = parsePnpmAudit(data, rel, opts.MinSeverity)
 				}
+			case "yarn":
+				var data string
+				if isYarnBerry(n.LockDir) {
+					fmt.Fprintf(opts.Out, "yarn npm audit %s (%s)\n", u.Name, dirOrDot(rel))
+					if data, err = runShell(n.LockDir, nil, "yarn npm audit --json --environment production --recursive"); err == nil {
+						fs, err = parseYarnBerryAudit(data, rel, opts.MinSeverity)
+					}
+				} else {
+					fmt.Fprintf(opts.Out, "yarn audit %s (%s)\n", u.Name, dirOrDot(rel))
+					var skipped []string
+					if data, err = runShell(n.LockDir, nil, "yarn audit --json --groups dependencies"); err == nil {
+						fs, skipped, err = parseYarnAudit(data, rel, opts.MinSeverity)
+					}
+					for _, sk := range skipped {
+						fmt.Fprintf(opts.Out, "%s: %s\n", u.Name, sk)
+					}
+				}
 			default:
 				fmt.Fprintf(opts.Out, "%s: %s audit is not supported; skipped %s\n", u.Name, n.Manager, dirOrDot(rel))
 				continue
 			}
 			if err != nil {
-				failed = append(failed, fmt.Sprintf("%s audit in %s: %v", n.Manager, CompactPath(n.LockDir), err))
+				failed = append(failed, fmt.Sprintf("%s audit in %s: %s", n.Manager, CompactPath(n.LockDir), errorLine(err)))
 				continue
 			}
 			out[u.Name] = append(out[u.Name], fs...)
@@ -268,7 +288,7 @@ func parseNpmAudit(data, dir, minSeverity string) ([]Finding, error) {
 				continue
 			}
 			id := adv.URL[strings.LastIndex(adv.URL, "/")+1:]
-			byKey[id+" "+adv.Name] = &Finding{ID: id, Kind: "npm", Dir: dir, Module: adv.Name, Version: adv.Range, Fixed: fix.Version, Severity: adv.Severity}
+			byKey[id+" "+adv.Name] = &Finding{ID: id, Kind: "npm", Dir: dir, Module: adv.Name, Version: adv.Range, Fixed: fix.Version, Severity: adv.Severity, Tool: "npm"}
 		}
 	}
 	return sortedFindings(byKey), nil
@@ -302,13 +322,124 @@ func parsePnpmAudit(data, dir, minSeverity string) ([]Finding, error) {
 		if a.Patched == "<0.0.0" || severityRank[a.Severity] < severityRank[minSeverity] {
 			continue
 		}
-		f := &Finding{ID: a.ID, Kind: "npm", Dir: dir, Module: a.Module, Fixed: a.Patched, Severity: a.Severity}
+		f := &Finding{ID: a.ID, Kind: "npm", Dir: dir, Module: a.Module, Fixed: a.Patched, Severity: a.Severity, Tool: "pnpm"}
 		if len(a.Findings) > 0 {
 			f.Version = a.Findings[0].Version
 		}
 		byKey[a.ID+" "+a.Module] = f
 	}
 	return sortedFindings(byKey), nil
+}
+
+// npmAdvisory is one advisory in the shape pnpm audit and yarn v1 audit share.
+type npmAdvisory struct {
+	Module   string `json:"module_name"`
+	Severity string `json:"severity"`
+	ID       string `json:"github_advisory_id"`
+	Patched  string `json:"patched_versions"`
+	Findings []struct {
+		Version string `json:"version"`
+	} `json:"findings"`
+}
+
+// parseYarnAudit reads yarn v1's audit --json, one JSON object per line.
+// yarn v1 cannot move a transitive package without resolutions, so only a
+// direct dependency whose fix stays in its major counts. The others come
+// back as notes.
+func parseYarnAudit(data, dir, minSeverity string) ([]Finding, []string, error) {
+	dec := json.NewDecoder(strings.NewReader(data))
+	byKey := map[string]*Finding{}
+	var notes []string
+	for {
+		var line struct {
+			Type string `json:"type"`
+			Data struct {
+				Resolution struct {
+					Path string `json:"path"`
+				} `json:"resolution"`
+				Advisory npmAdvisory `json:"advisory"`
+			} `json:"data"`
+		}
+		if err := dec.Decode(&line); err == io.EOF {
+			break
+		} else if err != nil {
+			return nil, nil, err
+		}
+		a := line.Data.Advisory
+		if line.Type != "auditAdvisory" || severityRank[a.Severity] < severityRank[minSeverity] {
+			continue
+		}
+		have := ""
+		if len(a.Findings) > 0 {
+			have = a.Findings[0].Version
+		}
+		floor := strings.TrimPrefix(a.Patched, ">=")
+		switch {
+		case strings.Contains(line.Data.Resolution.Path, ">"):
+			notes = append(notes, fmt.Sprintf("%s in %s (through %s) needs resolutions in package.json; yarn v1 cannot move it", a.ID, a.Module, line.Data.Resolution.Path))
+		case !semver.IsValid("v"+floor) || semver.Major("v"+floor) != semver.Major("v"+have):
+			notes = append(notes, fmt.Sprintf("%s in %s %s: the fix (%s) is not in the same major; left for a person", a.ID, a.Module, have, a.Patched))
+		default:
+			byKey[a.ID+" "+a.Module] = &Finding{ID: a.ID, Kind: "npm", Dir: dir, Module: a.Module, Version: have, Fixed: a.Patched, Severity: a.Severity, Tool: "yarn"}
+		}
+	}
+	return sortedFindings(byKey), notes, nil
+}
+
+// parseYarnBerryAudit reads yarn npm audit --json from yarn 2 and later, one
+// JSON object per line. It names no fixed version; yarn up -R moves the
+// package as far as the declared ranges allow.
+func parseYarnBerryAudit(data, dir, minSeverity string) ([]Finding, error) {
+	dec := json.NewDecoder(strings.NewReader(data))
+	byKey := map[string]*Finding{}
+	for {
+		var line struct {
+			Value    string `json:"value"`
+			Children struct {
+				URL      string   `json:"URL"`
+				Severity string   `json:"Severity"`
+				Versions []string `json:"Tree Versions"`
+			} `json:"children"`
+		}
+		if err := dec.Decode(&line); err == io.EOF {
+			break
+		} else if err != nil {
+			return nil, err
+		}
+		c := line.Children
+		if c.URL == "" || severityRank[c.Severity] < severityRank[minSeverity] {
+			continue
+		}
+		id := c.URL[strings.LastIndex(c.URL, "/")+1:]
+		byKey[id+" "+line.Value] = &Finding{ID: id, Kind: "npm", Dir: dir, Module: line.Value, Version: strings.Join(c.Versions, ","), Severity: c.Severity, Tool: "yarn-berry"}
+	}
+	return sortedFindings(byKey), nil
+}
+
+// isYarnBerry reports whether dir's yarn.lock is yarn 2 or later's format.
+func isYarnBerry(dir string) bool {
+	data, err := os.ReadFile(filepath.Join(dir, "yarn.lock"))
+	return err == nil && strings.Contains(string(data), "__metadata:")
+}
+
+// errorLine shortens a scanner error to its first line that says what
+// went wrong, for the plan file's not_scanned list. run's errors start with
+// the command and its exit status, and govulncheck's add a generic header.
+var errorNoise = regexp.MustCompile(`^sh -c .*?: exit status \d+:\s*|^.*loading packages:\s*|^There are errors.*|^For details.*`)
+
+func errorLine(err error) string {
+	for _, l := range strings.Split(err.Error(), "\n") {
+		l = strings.TrimSpace(errorNoise.ReplaceAllString(strings.TrimSpace(l), ""))
+		l = strings.TrimSpace(errorNoise.ReplaceAllString(l, ""))
+		if l == "" {
+			continue
+		}
+		if len(l) > 200 {
+			l = l[:200] + "..."
+		}
+		return l
+	}
+	return err.Error()
 }
 
 func sortedFindings(byKey map[string]*Finding) []Finding {
@@ -351,15 +482,49 @@ func securitySteps(u *Unit, fs []Finding) [][2]string {
 		}
 	}
 	for _, dir := range sortedKeys(npmDirs) {
-		manager := "npm"
-		for _, n := range u.Npm {
-			if rel, err := filepath.Rel(u.Project.Dir, n.LockDir); err == nil && (rel == dir || rel == "." && dir == "") {
-				manager = n.Manager
+		tool := ""
+		yarnFix := map[string]string{} // package -> lowest fixed version, yarn v1
+		var berry []string
+		for _, f := range fs {
+			if f.Kind != "npm" || f.Dir != dir {
+				continue
+			}
+			tool = f.Tool
+			switch f.Tool {
+			case "yarn":
+				v := strings.TrimPrefix(f.Fixed, ">=")
+				if have := yarnFix[f.Module]; have == "" || semver.Compare("v"+v, "v"+have) > 0 {
+					yarnFix[f.Module] = v
+				}
+			case "yarn-berry":
+				berry = append(berry, f.Module)
 			}
 		}
-		if manager == "pnpm" {
+		if tool == "" {
+			// A plan written before findings named their tool.
+			tool = "npm"
+			for _, n := range u.Npm {
+				if rel, err := filepath.Rel(u.Project.Dir, n.LockDir); err == nil && (rel == dir || rel == "." && dir == "") && n.Manager == "pnpm" {
+					tool = "pnpm"
+				}
+			}
+		}
+		switch tool {
+		case "pnpm":
 			steps = append(steps, [2]string{dir, "pnpm audit --fix --prod && pnpm install"})
-		} else {
+		case "yarn":
+			var specs []string
+			for _, mod := range sortedKeys(yarnFix) {
+				specs = append(specs, shellQuote(mod+"@^"+yarnFix[mod]))
+			}
+			steps = append(steps, [2]string{dir, "yarn upgrade " + strings.Join(specs, " ")})
+		case "yarn-berry":
+			pkgs := map[string]bool{}
+			for _, b := range berry {
+				pkgs[shellQuote(b)] = true
+			}
+			steps = append(steps, [2]string{dir, "yarn up -R " + strings.Join(sortedKeys(pkgs), " ")})
+		default:
 			steps = append(steps, [2]string{dir, "npm audit fix --omit=dev"})
 		}
 	}
