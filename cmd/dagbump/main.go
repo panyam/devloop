@@ -947,6 +947,7 @@ func prFlags(c *cobra.Command) func() *dagbump.PROptions {
 func applyCmd() *cobra.Command {
 	var dryRun, yes, allowEmpty bool
 	var wait, proxyWait time.Duration
+	var checkLevel string
 	var pr func() *dagbump.PROptions
 	c := &cobra.Command{
 		Use:   "apply [plan file]",
@@ -987,7 +988,7 @@ Without --dry-run or --yes it only checks the plan and prints the releases.`,
 			if err != nil {
 				return err
 			}
-			return dagbump.Apply(m, pf, dagbump.ApplyOptions{DryRun: dryRun, Wait: wait, ProxyWait: proxyWait, PR: pr(), Out: os.Stdout})
+			return dagbump.Apply(m, pf, dagbump.ApplyOptions{DryRun: dryRun, Wait: wait, ProxyWait: proxyWait, CheckLevel: checkLevel, PR: pr(), Out: os.Stdout})
 		},
 	}
 	c.Flags().BoolVar(&dryRun, "dry-run", false, "print every step, change nothing")
@@ -995,6 +996,7 @@ Without --dry-run or --yes it only checks the plan and prints the releases.`,
 	c.Flags().BoolVar(&allowEmpty, "allow-empty-notes", false, "release units whose notes are empty")
 	c.Flags().DurationVar(&wait, "wait", 10*time.Minute, "how long update waits for new versions to resolve")
 	c.Flags().DurationVar(&proxyWait, "proxy-wait", 10*time.Minute, "how long a release waits for the Go proxy to serve its new tags (0 skips)")
+	c.Flags().StringVar(&checkLevel, "check-level", "test", checkLevelHelp)
 	pr = prFlags(c)
 	return c
 }
@@ -1131,7 +1133,8 @@ argument it updates the repo holding the current folder.`,
 	}
 	c.Flags().BoolVar(&dryRun, "dry-run", false, "print the steps only")
 	c.Flags().BoolVar(&opts.NoCommit, "no-commit", false, "leave the changes uncommitted")
-	c.Flags().BoolVar(&opts.NoBuild, "no-build", false, "skip the build check")
+	c.Flags().BoolVar(&opts.NoBuild, "no-build", false, "skip the check step")
+	c.Flags().StringVar(&opts.CheckLevel, "check-level", "test", checkLevelHelp)
 	c.Flags().BoolVar(&opts.Push, "push", false, "push the commit (for apps, which have no release step)")
 	c.Flags().DurationVar(&opts.Wait, "wait", 10*time.Minute, "how long to wait for new versions to resolve")
 	pr = prFlags(c)
@@ -1202,3 +1205,5 @@ proxy after the push.`,
 	pr = prFlags(c)
 	return c
 }
+
+const checkLevelHelp = "what the check after a dependency update runs: test (go vet and go test, npm build and test scripts) or build (go build, npm build script); a repo's check: replaces both"

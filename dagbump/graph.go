@@ -193,7 +193,7 @@ func NewGraph(m *Manifest, projects []*Project) (*Graph, error) {
 			if len(files) > 1 {
 				where = fmt.Sprintf("%s and %d more", files[0], len(files)-1)
 			}
-			p.Warnings = append(p.Warnings, fmt.Sprintf("%s replaces %s with a local folder; builds use that clone, not the release", where, name))
+			p.Warnings = append(p.Warnings, fmt.Sprintf("%s replaces %s with a local folder; builds and the update check use that clone, so the check proves nothing about the release", where, name))
 		}
 		for _, name := range sortedKeys(pinned) {
 			for _, file := range sortedKeys(pinned[name]) {

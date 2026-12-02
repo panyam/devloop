@@ -247,6 +247,8 @@ type ApplyOptions struct {
 	Wait   time.Duration
 	// ProxyWait is passed to each release; see ReleaseOptions.
 	ProxyWait time.Duration
+	// CheckLevel is passed to each update; see UpdateOptions.
+	CheckLevel string
 	// PR runs every unit in PR mode; see PROptions. Repos with pr: in
 	// their .dagbump.yaml use it either way.
 	PR  *PROptions
@@ -327,7 +329,7 @@ func applyUnit(m *Manifest, pu *PlanUnit, opts ApplyOptions, save func() error) 
 	u, _ = g.Get(pu.Unit)
 
 	if pu.Status == "pending" || pu.Status == "failed" && pu.Released == "" {
-		if _, err := g.Update(u, r, UpdateOptions{Push: pu.Action == "update", Wait: opts.Wait, PR: opts.PR}); err != nil {
+		if _, err := g.Update(u, r, UpdateOptions{Push: pu.Action == "update", Wait: opts.Wait, CheckLevel: opts.CheckLevel, PR: opts.PR}); err != nil {
 			return err
 		}
 		// In PR mode the update commit is not on origin until the release
