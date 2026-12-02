@@ -406,6 +406,8 @@ type PlanNode struct {
 	Reasons []string
 	// Updates are the dependency edges to move to their latest versions.
 	Updates []*Edge
+	// Security lists the advisories the unit's update fixes.
+	Security []Finding
 }
 
 // Plan is the ordered set of releases.
@@ -422,6 +424,8 @@ type PlanOptions struct {
 	// skipped in an earlier plan. They stay in the plan, marked skip, and
 	// pull in no dependents.
 	Hold map[string]bool
+	// Security seeds each named unit with findings it can fix (plan --vuln).
+	Security map[string][]Finding
 }
 
 // SeedsFor resolves a name to units: a unit name gives that unit, a project
@@ -459,6 +463,11 @@ func (g *Graph) Plan(opts PlanOptions) (*Plan, error) {
 	}
 	for _, u := range opts.Seeds {
 		addSeed(u)
+	}
+	for _, name := range sortedKeys(opts.Security) {
+		if u, ok := g.byName[name]; ok {
+			addSeed(u)
+		}
 	}
 	if opts.Changed {
 		for _, u := range g.Units {
@@ -520,6 +529,13 @@ func (g *Graph) Plan(opts PlanOptions) (*Plan, error) {
 			if u.Project.LoadErr != nil {
 				n.Reasons = append(n.Reasons, "load error: "+u.Project.LoadErr.Error())
 			}
+			if fs := opts.Security[u.Name]; len(fs) > 0 {
+				trigger = true
+				n.Security = fs
+				for _, f := range fs {
+					n.Reasons = append(n.Reasons, "security: "+f.String())
+				}
+			}
 			if trigger {
 				if u.Kind() == "lib" {
 					n.Action = "release"
@@ -537,5 +553,13 @@ func (g *Graph) Plan(opts PlanOptions) (*Plan, error) {
 			plan.Nodes = append(plan.Nodes, n)
 		}
 	}
+	// Within a wave, units with security fixes go first.
+	sort.SliceStable(plan.Nodes, func(i, j int) bool {
+		a, b := plan.Nodes[i], plan.Nodes[j]
+		if a.Wave != b.Wave {
+			return a.Wave < b.Wave
+		}
+		return len(a.Security) > 0 && len(b.Security) == 0
+	})
 	return plan, nil
 }

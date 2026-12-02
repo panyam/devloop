@@ -17,6 +17,8 @@ config change.
   the proxy wait uses `fakeProxy` in `goproxy_test.go`, which sets `GOPROXY` and shortens
   `proxyPollInterval`. `proxyThenGh` there merges proxy hits and `gh` calls into one event
   list, for tests that check which came first.
+- `vuln_test.go` replays captured govulncheck and npm or pnpm audit JSON. `DAGBUMP_GOVULNCHECK`
+  and a fake `npm` on PATH stand in for the scanners.
 - PR-mode tests use `newPRFixture` in `pr_test.go`: a bare remote and a fake `gh` whose
   `pr merge` does a real `--no-ff` merge into it. Set the fixture's `Remote` to github.com,
   since the bare path hides the owner.

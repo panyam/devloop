@@ -171,7 +171,9 @@ type UpdateOptions struct {
 	NoBuild bool
 	// CheckLevel is "test" (the default when empty) or "build"; see checkSteps.
 	CheckLevel string
-	Push       bool
+	// Security lists advisories to fix in the same commit; see securitySteps.
+	Security []Finding
+	Push     bool
 	// PR sends the pushed commit through a pull request; see PROptions.
 	// The repo's pr: setting turns it on too.
 	PR *PROptions
@@ -187,7 +189,7 @@ func (g *Graph) Update(u *Unit, r *Runner, opts UpdateOptions) (string, error) {
 	p := u.Project
 	r.Env, r.Base = g.goEnv(), p.Dir
 	edges := g.LaggingDeps(u, false)
-	if len(edges) == 0 {
+	if len(edges) == 0 && len(opts.Security) == 0 {
 		r.Note("%s: dependencies are up to date", u.Name)
 		return "", nil
 	}
@@ -233,6 +235,17 @@ func (g *Graph) Update(u *Unit, r *Runner, opts UpdateOptions) (string, error) {
 		}
 	}
 
+	var npmFixes [][2]string
+	for _, st := range securitySteps(u, opts.Security) {
+		if strings.HasPrefix(st[1], "go ") {
+			if err := r.Step(filepath.Join(p.Dir, st[0]), st[1]); err != nil {
+				return "", err
+			}
+			touched[st[0]] = true
+		} else {
+			npmFixes = append(npmFixes, st)
+		}
+	}
 	if len(touched) > 0 {
 		if !p.HasConfig && hasMakeTarget(p.Dir, "tidy-all") {
 			if err := r.Step(p.Dir, "make tidy-all"); err != nil {
@@ -243,7 +256,7 @@ func (g *Graph) Update(u *Unit, r *Runner, opts UpdateOptions) (string, error) {
 		}
 	}
 	npmTouched := map[string]bool{}
-	for _, c := range npmCmds {
+	for _, c := range append(npmCmds, npmFixes...) {
 		if err := r.Step(filepath.Join(p.Dir, c[0]), c[1]); err != nil {
 			return "", err
 		}
@@ -270,6 +283,15 @@ func (g *Graph) Update(u *Unit, r *Runner, opts UpdateOptions) (string, error) {
 		parts = append(parts, name+" "+strings.Join(sortedKeys(bumped[name]), "/"))
 	}
 	subject := "deps: bump " + strings.Join(parts, ", ")
+	if ids := FindingIDs(opts.Security); len(ids) > 0 {
+		if len(ids) > 3 {
+			ids = append(ids[:3], fmt.Sprintf("%d more", len(ids)-3))
+		}
+		subject = "deps: fix " + strings.Join(ids, ", ")
+		if len(parts) > 0 {
+			subject += "; bump " + strings.Join(parts, ", ")
+		}
+	}
 	if opts.NoCommit {
 		return subject, nil
 	}
