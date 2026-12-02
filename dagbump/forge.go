@@ -33,10 +33,24 @@ type Forge interface {
 	Checks(p *Project, num string) (pending int, failed []string, any bool, err error)
 	// MergePR merges PR num with a merge commit ("<n>" in a dry run).
 	MergePR(r *Runner, p *Project, num string) error
+
+	// env is the environment the forge CLI gets for host, with token when
+	// the manifest gives one ("" otherwise).
+	env(host, token string) []string
 }
 
-// forgeFor returns the forge for p's origin.
+// forgeFor returns the forge for p's origin: the manifest's hosts.<host>.forge
+// when set, else GitLab for gitlab.com and GitHub for any other host.
 func forgeFor(p *Project) Forge {
+	switch p.hosts[p.host()].Forge {
+	case "gitlab":
+		return gitlab{}
+	case "github":
+		return github{}
+	}
+	if p.host() == "gitlab.com" {
+		return gitlab{}
+	}
 	return github{}
 }
 
@@ -44,6 +58,18 @@ func forgeFor(p *Project) Forge {
 type github struct{}
 
 func (github) Name() string { return "GitHub" }
+
+// env passes the token as GH_TOKEN for github.com and *.ghe.com, and as
+// GH_ENTERPRISE_TOKEN with GH_HOST for a GitHub Enterprise Server.
+func (github) env(host, token string) []string {
+	if token == "" {
+		return nil
+	}
+	if host == "github.com" || strings.HasSuffix(host, ".ghe.com") {
+		return []string{"GH_TOKEN=" + token}
+	}
+	return []string{"GH_ENTERPRISE_TOKEN=" + token, "GH_HOST=" + host}
+}
 
 func (github) Repo(p *Project) (string, error) {
 	parts := strings.Split(p.Remote, "/")
@@ -63,7 +89,7 @@ func (github) Release(r *Runner, p *Project, tag, v, notes string) error {
 	if semver.Prerelease(v) != "" {
 		cmd += " --prerelease"
 	}
-	return ghStep(r, p, p.Dir, cmd)
+	return forgeStep(r, p, p.Dir, cmd)
 }
 
 func (g github) CheckMergeCommits(p *Project) error {
@@ -71,7 +97,7 @@ func (g github) CheckMergeCommits(p *Project) error {
 	if err != nil {
 		return err
 	}
-	allow, err := ghRun(p, "api", "repos/"+repo, "--jq", ".allow_merge_commit")
+	allow, err := forgeRun(p, "gh", "api", "repos/"+repo, "--jq", ".allow_merge_commit")
 	if err != nil {
 		return err
 	}
@@ -82,7 +108,7 @@ func (g github) CheckMergeCommits(p *Project) error {
 }
 
 func (github) FindPR(p *Project, branch string) (string, error) {
-	return ghRun(p, "pr", "list", "--head", branch, "--state", "open", "--json", "number", "--jq", `.[0].number // ""`)
+	return forgeRun(p, "gh", "pr", "list", "--head", branch, "--state", "open", "--json", "number", "--jq", `.[0].number // ""`)
 }
 
 func (github) CreatePR(r *Runner, p *Project, base, branch, title, bodyFile string) error {
@@ -90,7 +116,7 @@ func (github) CreatePR(r *Runner, p *Project, base, branch, title, bodyFile stri
 	if body != "<notes>" {
 		body = shellQuote(body)
 	}
-	return ghStep(r, p, p.Dir, fmt.Sprintf("gh pr create --base %s --head %s --title %s --body-file %s", base, branch, shellQuote(title), body))
+	return forgeStep(r, p, p.Dir, fmt.Sprintf("gh pr create --base %s --head %s --title %s --body-file %s", base, branch, shellQuote(title), body))
 }
 
 func (g github) PRURL(p *Project, num string) string {
@@ -99,7 +125,7 @@ func (g github) PRURL(p *Project, num string) string {
 }
 
 func (github) Checks(p *Project, num string) (int, []string, bool, error) {
-	out, err := ghRun(p, "pr", "checks", num, "--json", "name,bucket", "--jq", `.[] | .bucket + " " + .name`)
+	out, err := forgeRun(p, "gh", "pr", "checks", num, "--json", "name,bucket", "--jq", `.[] | .bucket + " " + .name`)
 	if err != nil && out == "" && !strings.Contains(err.Error(), "no checks reported") {
 		return 0, nil, false, err
 	}
@@ -117,5 +143,5 @@ func (github) Checks(p *Project, num string) (int, []string, bool, error) {
 }
 
 func (github) MergePR(r *Runner, p *Project, num string) error {
-	return ghStep(r, p, p.Dir, "gh pr merge "+num+" --merge")
+	return forgeStep(r, p, p.Dir, "gh pr merge "+num+" --merge")
 }
