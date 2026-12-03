@@ -27,6 +27,10 @@ type Manifest struct {
 	// unreleased changes (for example the restore commit some repos make
 	// right after tagging).
 	IgnoreCommits []string `yaml:"ignore_commits,omitempty"`
+	// IgnorePaths are globs, relative to each repo's root, for files whose
+	// changes do not count as unreleased. A commit counts only when it
+	// touches a file outside them. "**/" matches any folder depth.
+	IgnorePaths []string `yaml:"ignore_paths,omitempty"`
 	// Tools sets the default per-ecosystem tool and whether to enforce it.
 	Tools ToolsConfig `yaml:"tools,omitempty"`
 	// ReleaseWindows are the times apply and release may run. None means
@@ -108,6 +112,9 @@ func LoadManifest(path string) (*Manifest, error) {
 	m.exists = true
 	if err := m.Tools.validate(path); err != nil {
 		return nil, err
+	}
+	if err := validateIgnorePaths(m.IgnorePaths); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	for _, w := range m.ReleaseWindows {
 		if err := w.validate(); err != nil {
