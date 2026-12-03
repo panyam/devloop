@@ -8,12 +8,11 @@ Maintained by /checkpoint: one thread per branch, pruned when the branch merges.
 - No open threads. v0.4.0 shipped regex version files (#39), load errors in list, status and
   plan (#57), `extends:` presets (#38), release windows, freezes and `--max-releases` (#40),
   signing and npm provenance (#44), per-host tokens and netrc (#42), and GitLab (#43).
-- Next action: release v0.4.1 with `ignore_paths` (PR 70, #69). Then add
-  `ignore_paths: ['**/*.md', .gitattributes]` to the dotfiles manifest and run the stack cascade
-  (`plan --changed`, 12 releases), once the dirty clones are clean.
+- Next action: run the stack cascade (`dagbump plan --changed --write`, 13 releases) once the
+  dirty clones are clean: diffpp, excaliframe, lilbattle, mcpcontribs, notation, thambura.
 - Open work, all P3: #24 (move CI onto local-ci), #61 (parallel units in a wave), #63 (approval
   policy, waiting on a second releaser) and #67 (Bitbucket, Gitea, Azure DevOps).
-- This run: PR 70 merged (#69 closed).
+- This run: v0.4.1 released with `ignore_paths`; the dotfiles manifest sets it.
 
 ## Across threads
 
