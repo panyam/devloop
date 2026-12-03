@@ -1,5 +1,28 @@
 # Devloop Release Notes
 
+## [v0.4.0] - 2026-12-02
+
+This release adds shared config and release controls to dagbump, and lets it release repos on GitLab.
+
+### Added
+
+- `version_files` takes `{file, match}` entries. `match` is a Go regex with one capture group, and a release replaces that group in every match, so a version in a Dockerfile, a Helm chart or a doc moves with the release (issue 39, PR 58).
+- `extends:` in `.dagbump.yaml` merges preset files under the repo's config. Mappings merge key by key, and any other field the repo sets replaces the preset's. The plan file records a hash of each preset, and `apply` refuses a unit whose preset changed since the plan (issue 38, PR 60).
+- `release_windows` and `freeze` in the manifest. `apply` and `release` stop outside every window or on a frozen unit, and leave the unit pending. `--ignore-window` overrides a window but not a freeze (issue 40, PR 62).
+- `apply --max-releases N` stops before the next release once N units released in the run. A rerun goes on (issue 40, PR 62).
+- `signing: {tags, commits}` in `.dagbump.yaml` signs dagbump's tags and commits with the key in your git config (issue 44, PR 64).
+- `publish.npm_provenance` adds `--provenance` to a direct npm publish, and `plan` warns where it cannot work (issue 44, PR 64).
+- `hosts.<host>.token_cmd` in the manifest gives gh or glab a token for repos on that host (issue 42, PR 65).
+- GitLab support through `glab`: releases, and PR mode through merge requests and their pipelines. gitlab.com is detected, and `hosts.<host>.forge: gitlab` marks a self-hosted GitLab (issue 43, PRs 66 and 68).
+
+### Changed
+
+- The Go proxy wait sends credentials from `$NETRC` or `~/.netrc`, and stops at once on a 401 or 403 instead of polling until the timeout (issue 42, PR 65).
+
+### Fixed
+
+- A project whose `.dagbump.yaml` fails to load is no longer silent. `release` and `plan` name the config error, `list` shows it, `status` counts a clone warning, and the plan file lists it under `not_loaded` (issues 39 and 57, PRs 58 and 59).
+
 ## [v0.3.3] - 2026-12-02
 
 This release keeps pnpm security fixes inside the installed major, and commits the overrides file they need.
