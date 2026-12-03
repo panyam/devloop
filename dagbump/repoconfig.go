@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -31,6 +32,9 @@ type RepoConfig struct {
 	Tools         ToolsConfig   `yaml:"tools,omitempty"`
 	IgnoreCommits []string      `yaml:"ignore_commits,omitempty"`
 	Units         []*UnitConfig `yaml:"units,omitempty"`
+
+	// IgnorePaths adds to the manifest's ignore_paths for this repo.
+	IgnorePaths []string `yaml:"ignore_paths,omitempty"`
 	// PR sends this repo's updates and releases through a pull request
 	// that merges once its checks pass, as if every run passed --pr.
 	PR bool `yaml:"pr,omitempty"`
@@ -176,6 +180,9 @@ func (c *RepoConfig) validate(name string) error {
 	}
 	if err := c.Tools.validate(name); err != nil {
 		return err
+	}
+	if err := validateIgnorePaths(c.IgnorePaths); err != nil {
+		return fmt.Errorf("%s: %w", name, err)
 	}
 	for _, u := range c.AllUnits() {
 		switch u.Versioning {
@@ -384,4 +391,21 @@ func matchAny(patterns []string, dir string) bool {
 		}
 	}
 	return false
+}
+
+// validateIgnorePaths rejects ignore_paths entries git would read as
+// something other than a glob under the repo root.
+func validateIgnorePaths(globs []string) error {
+	for _, g := range globs {
+		switch {
+		case strings.TrimSpace(g) == "":
+			return fmt.Errorf("ignore_paths: an entry is empty")
+		case strings.HasPrefix(g, "/"), strings.HasPrefix(g, ":"), strings.HasPrefix(g, "~"):
+			return fmt.Errorf("ignore_paths: %q must be a glob relative to the repo root", g)
+		}
+		if _, err := path.Match(g, ""); err != nil {
+			return fmt.Errorf("ignore_paths: %q: %w", g, err)
+		}
+	}
+	return nil
 }

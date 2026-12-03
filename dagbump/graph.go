@@ -76,7 +76,7 @@ func BuildGraph(m *Manifest) (*Graph, error) {
 		go func(i int, s *ProjectSpec) {
 			defer wg.Done()
 			sem <- struct{}{}
-			projects[i] = LoadProject(s, ignore, m.Tools, m.Hosts)
+			projects[i] = LoadProject(s, ignore, m.IgnorePaths, m.Tools, m.Hosts)
 			<-sem
 		}(i, s)
 	}

@@ -161,6 +161,7 @@ Every run reads each project's tracked go.mod and package.json files and builds 
 owners: [panyam, turnforge]
 roots: [~/newstack, ~/projects]
 ignore_commits: ['^release: ']      # commit subjects that are not unreleased work
+ignore_paths: ['**/*.md']           # files whose changes alone are not unreleased work
 tools: {npm: pnpm}                  # default tool; enforce: true makes it the rule
 projects:
   - name: mcpkit
@@ -171,6 +172,12 @@ projects:
     depends_on: [s3gen]               # manual edge
     # skip: true leaves the project out
 ```
+
+`ignore_paths` takes globs relative to each repo's root, and `**/` matches any depth. A commit
+counts as unreleased only when it touches a file outside them, so a commit that changes only
+`NEXTSTEPS.md` doesn't make a release due, but one that changes `NEXTSTEPS.md` and `ops.go`
+does. The same rule decides which modules changed under `versioning: changed`. There is no
+default. A repo's `.dagbump.yaml` can add more globs (issue 69).
 
 ### Release windows and freezes
 
@@ -326,6 +333,7 @@ units:
 | `pr`, `pr_timeout` | `pr: true` runs this repo in PR mode on every `apply`, `release` and `update --push`; see [PR mode](#pr-mode). `pr_timeout` bounds the wait for checks. Default 30m |
 | `tools.npm` | Top level only. This repo's npm tool: `npm`, `pnpm` or `yarn`. Overrides detection and the manifest's enforced choice |
 | `kind`, `ignore_commits` | Top level only. Same meaning as in the manifest |
+| `ignore_paths` | Top level only. Globs added to the manifest's `ignore_paths` for this repo |
 | `npm_dev_deps` | Top level only. Whether a release of a package in `devDependencies` pulls this repo into a plan. Default: true for an app, false for a lib |
 | `signing.tags`, `signing.commits` | Top level only. Sign the tags (`git tag -s`) and commits (`git commit -S`) dagbump makes, with the key and format in your git config: gpg, ssh or gitsign |
 | `extends` | Top level only. Preset files merged under this one. See [Presets](#presets) |

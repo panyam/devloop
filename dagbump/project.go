@@ -91,6 +91,9 @@ type Project struct {
 	hosts     map[string]HostConfig
 	ignore    []*regexp.Regexp
 	unitOfDir map[string]*Unit
+
+	// ignorePaths are globs whose changes alone don't make a commit unreleased.
+	ignorePaths []string
 }
 
 // Unit is one version line inside a project.
@@ -270,9 +273,9 @@ var majorDirRe = regexp.MustCompile(`^v[0-9]+$`)
 // LoadProject reads a project's clone: git state, tags, go.mod and
 // package.json files, and its .dagbump.yaml. Errors are kept on the project
 // so one broken clone does not stop the rest of the graph from loading.
-func LoadProject(spec *ProjectSpec, ignore []*regexp.Regexp, tools ToolsConfig, hosts map[string]HostConfig) *Project {
+func LoadProject(spec *ProjectSpec, ignore []*regexp.Regexp, ignorePaths []string, tools ToolsConfig, hosts map[string]HostConfig) *Project {
 	p := &Project{Spec: spec, Name: spec.Name, Dir: ExpandPath(spec.Path), tags: map[string][]string{}, tagSet: map[string]bool{},
-		ignore: ignore, tools: tools, hosts: hosts}
+		ignore: ignore, ignorePaths: append([]string(nil), ignorePaths...), tools: tools, hosts: hosts}
 	if err := p.load(); err != nil {
 		p.LoadErr = err
 	}
@@ -363,6 +366,7 @@ func (p *Project) load() error {
 		}
 		p.ignore = append(p.ignore, re)
 	}
+	p.ignorePaths = append(p.ignorePaths, cfg.IgnorePaths...)
 	p.buildUnits()
 	for _, u := range p.Units {
 		if err := p.loadUnreleased(u); err != nil {
@@ -479,8 +483,11 @@ func (p *Project) logSince(base string, pathspec []string) ([]Commit, error) {
 	if _, err := git(p.Dir, "rev-parse", "-q", "--verify", "refs/heads/"+ref); err != nil {
 		ref = "HEAD"
 	}
-	args := []string{"log", "--format=%h%x09%s", base + ".." + ref, "--"}
-	out, err := git(p.Dir, append(args, pathspec...)...)
+	args := append([]string{"log", "--format=%h%x09%s", base + ".." + ref, "--"}, pathspec...)
+	for _, g := range p.ignorePaths {
+		args = append(args, ":(top,exclude,glob)"+g)
+	}
+	out, err := git(p.Dir, args...)
 	if err != nil {
 		return nil, err
 	}
