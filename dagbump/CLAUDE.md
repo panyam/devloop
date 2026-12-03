@@ -22,6 +22,7 @@ config change.
 - PR-mode tests use `newPRFixture` in `pr_test.go`: a bare remote and a fake `gh` whose
   `pr merge` does a real `--no-ff` merge into it. Set the fixture's `Remote` to github.com,
   since the bare path hides the owner.
+  `newGitLabFixture` in `forge_gitlab_test.go` adds a fake `glab` the same way.
 - The package takes about 25s, because every fixture runs real git and go commands.
 
 ## Behaviour worth knowing
@@ -49,3 +50,6 @@ config change.
 - `extends` presets merge as YAML nodes in `loadConfigNode`, before `RepoConfig` is decoded, so
   a new config field gets the merge rules for free. `apply` compares preset hashes with the plan's
   (issue 38).
+- gh and glab calls go through `Forge` (`forge.go`, `forge_gitlab.go`). Run a new forge CLI call
+  with `forgeStep` or `forgeRun`, so a host's `token_cmd` and `GLAB_NO_PROMPT` reach it (issues
+  42, 43).

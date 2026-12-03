@@ -24,6 +24,8 @@
   failure, run the tests in a `golang:1.26` container as a non-root user with no git config.
 - Tests that need git commits must set a git identity themselves. CI has none (see
   `dagbump/dagbump_test.go` TestMain).
+- On a heavily loaded machine the dagbump package takes minutes, and `agent`'s debounce tests
+  (`TestChannelBasedDebouncing`) can fail on timing. Rerun them alone before chasing a failure.
 
 ## Releases
 - Cut releases with `dagbump release --version vX.Y.Z --notes notes.md`, which follows
