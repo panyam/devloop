@@ -1,5 +1,13 @@
 # Devloop Release Notes
 
+## [v0.4.1] - 2026-12-03
+
+This release lets dagbump ignore commits that only change docs, so a checkpoint commit no longer makes a repo look due for a release.
+
+### Added
+
+- `ignore_paths` in the manifest and in a repo's `.dagbump.yaml`: globs relative to each repo's root. A commit counts as unreleased only when it touches a file outside them, in `status`, `plan --changed` and the module choice under `versioning: changed`. There is no default (issue 69, PR 70).
+
 ## [v0.4.0] - 2026-12-02
 
 This release adds shared config and release controls to dagbump, and lets it release repos on GitLab.
