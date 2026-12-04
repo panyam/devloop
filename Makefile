@@ -1,10 +1,13 @@
 
-install: install-dagbump
+install: install-dagbump install-forgemirror
 	date > .LAST_BUILT_AT
 	go build -o ${GOBIN}/devloop main.go
 
 install-dagbump:
 	go install ./cmd/dagbump
+
+install-forgemirror:
+	go install ./cmd/forgemirror
 
 buf:
 	buf generate
