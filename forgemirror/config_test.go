@@ -19,7 +19,7 @@ targets:
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.MaxNew != 20 || c.MaxDelete != 5 || c.Jobs != 4 || !strings.HasSuffix(c.Cache, filepath.Join(".cache", "forge-mirror")) {
+	if *c.MaxNew != 20 || c.MaxDelete != 5 || c.Jobs != 4 || !strings.HasSuffix(c.Cache, filepath.Join(".cache", "forge-mirror")) {
 		t.Errorf("defaults: %+v", c)
 	}
 	gl, cb := c.Targets[0], c.Targets[1]
@@ -38,6 +38,15 @@ targets:
 	}
 	if c.targetsFor(SourceRepo{Owner: "panyam", Name: "turnengine"}) != nil || c.targetsFor(SourceRepo{Owner: "panyam", Name: ".github"}) != nil {
 		t.Error("skip and .* repos should have no targets")
+	}
+}
+
+func TestMaxNewZeroCreatesNone(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "c.yml")
+	os.WriteFile(path, []byte("owners: [x]\nmax_new: 0\ntargets: [{name: a, forge: gitlab, host: h, user: u}]"), 0o644)
+	c, err := LoadConfig(path)
+	if err != nil || *c.MaxNew != 0 {
+		t.Errorf("max_new: 0 gave %v, %v", c.MaxNew, err)
 	}
 }
 

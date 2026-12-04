@@ -23,7 +23,8 @@ type Config struct {
 	Skip []string `yaml:"skip,omitempty"`
 	// MaxNew caps the mirrors a run creates (default 20), so a first sync
 	// spreads over several runs. A repo created on two forges counts once.
-	MaxNew int `yaml:"max_new,omitempty"`
+	// 0 creates none.
+	MaxNew *int `yaml:"max_new,omitempty"`
 	// MaxDelete stops all deletions in a run that has more than this many
 	// due (default 5).
 	MaxDelete int `yaml:"max_delete,omitempty"`
@@ -95,8 +96,9 @@ func (c *Config) check() error {
 	if len(c.Targets) == 0 {
 		return fmt.Errorf("targets is empty")
 	}
-	if c.MaxNew == 0 {
-		c.MaxNew = 20
+	if c.MaxNew == nil {
+		n := 20
+		c.MaxNew = &n
 	}
 	if c.MaxDelete == 0 {
 		c.MaxDelete = 5

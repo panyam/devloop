@@ -100,7 +100,7 @@ func (r *Runner) Sync(opts Options) (Summary, error) {
 	}
 	r.logf("%s", head)
 
-	slots := r.Config.MaxNew
+	slots := *r.Config.MaxNew
 	jobs := make(chan SourceRepo)
 	var wg sync.WaitGroup
 	for i := 0; i < r.Config.Jobs; i++ {

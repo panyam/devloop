@@ -54,7 +54,8 @@ func TestSyncCreatesAndPushes(t *testing.T) {
 
 func TestSyncCapsNewMirrors(t *testing.T) {
 	fx := newFixture(t)
-	fx.r.Config.MaxNew = 1
+	one := 1
+	fx.r.Config.MaxNew = &one
 	fx.repo(t, "a", false)
 	fx.repo(t, "b", false)
 	sum := fx.sync(t, Options{})
@@ -253,7 +254,8 @@ func TestStatus(t *testing.T) {
 	fx := newFixture(t)
 	u := fx.repo(t, "app", false)
 	fx.repo(t, "priv", true)
-	fx.r.Config.MaxNew = 1
+	one := 1
+	fx.r.Config.MaxNew = &one
 	fx.r.Config.Jobs = 1 // so app, listed first, takes the one creation slot
 	fx.sync(t, Options{})
 	u.commit("ahead of the mirrors")
