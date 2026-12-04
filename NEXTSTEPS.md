@@ -12,7 +12,11 @@ Maintained by /checkpoint: one thread per branch, pruned when the branch merges.
   dirty clones are clean: diffpp, excaliframe, lilbattle, mcpcontribs, notation, thambura.
 - Open work, all P3: #24 (move CI onto local-ci), #61 (parallel units in a wave), #63 (approval
   policy, waiting on a second releaser) and #67 (Bitbucket, Gitea, Azure DevOps).
-- This run: v0.4.1 released with `ignore_paths`; the dotfiles manifest sets it.
+- forgemirror shipped in v0.5.0 (issue 71, PR 72). Next action: the dotfiles cutover. Add
+  `shared/forgemirror.yml` (keychain `token_cmd`s), run `forgemirror --install`, and delete
+  `shared/forge-mirror.sh`. Until then launchd runs the script, and both share
+  `~/.cache/forge-mirror`.
+- This run: merged PR 72 and released v0.5.0.
 
 ## Across threads
 
