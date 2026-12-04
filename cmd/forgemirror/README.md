@@ -25,7 +25,7 @@ The config is `$FORGEMIRROR_CONFIG`, else `~/.config/forgemirror/forgemirror.yml
 ```yaml
 owners: [panyam, turnforge]     # GitHub users and orgs; their non-fork repos get mirrored
 skip: [panyam/turnengine]       # stay on GitHub only; so do repos named .*
-max_new: 20                     # mirrors created per run (default 20)
+max_new: 20                     # mirrors created per run (default 20; 0 creates none)
 max_delete: 5                   # more deletions due than this, and none run (default 5)
 jobs: 4                         # repos synced at a time (default 4)
 # cache: ~/.cache/forge-mirror  # bare copies and sync records
