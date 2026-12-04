@@ -170,7 +170,17 @@ share config through `extends:` presets, and the manifest can set release window
 per-host tokens. Releases and PR mode reach GitHub through `gh` and GitLab through `glab`, behind
 one `Forge` interface. User docs are in `cmd/dagbump/README.md`.
 
-## 8. Progress & Next Steps
+## 8. forgemirror
+
+`cmd/forgemirror` and `forgemirror/` copy GitHub repos to GitLab and Codeberg every night. GitHub
+is the only source, and a sync refuses to overwrite a mirror ref whose commit GitHub never had.
+The tool talks to the forges over their REST APIs, not through `glab`, since it needs repo
+creation, visibility, branch protection and deletion. It has its own config
+(`forgemirror.yml`) and shares nothing with dagbump. It ports `forge-mirror.sh` from the
+dotfiles repo and keeps that script's cache layout (issue 71). User docs are in
+`cmd/forgemirror/README.md`.
+
+## 9. Progress & Next Steps
 
 **Current Status (as of 2025-08-01):**
 - ✅ All core functionalities fully implemented and tested
