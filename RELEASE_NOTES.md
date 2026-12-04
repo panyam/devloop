@@ -1,5 +1,16 @@
 # Devloop Release Notes
 
+## [v0.5.0] - 2026-12-04
+
+This release adds forgemirror, a second command that mirrors GitHub repos to GitLab and Codeberg every night. It replaces the forge-mirror.sh script from the dotfiles repo and keeps that script's cache files, so it picks up from the script's state.
+
+### Added
+
+- `forgemirror` copies each owner's non-fork GitHub repos to GitLab and to Forgejo hosts such as Codeberg, with a `public_only` option per target. It creates missing mirrors up to `max_new` per run, pushes changed refs 25 per push, and syncs `jobs` repos at a time. Install it with `make install-forgemirror`, and schedule it daily with `forgemirror --install` (issue 71, PR 72).
+- A sync skips a mirror whose ref points at a commit GitHub never had, and notifies. `--overwrite` with `--only` syncs it anyway (issue 71, PR 72).
+- `forgemirror --status` prints the last run, counts per target, diverged mirrors and mirrors not synced in two days. With `--only` it compares each ref with GitHub, live (issue 71, PR 72).
+- A sync deletes a mirror when GitHub answers 404 for its repo, or when the repo was renamed to a mirrored name. A `public_only` target loses mirrors of repos that turned private. It deletes only the mirrors it created, and none when more than `max_delete` are due (issue 71, PR 72).
+
 ## [v0.4.1] - 2026-12-03
 
 This release lets dagbump ignore commits that only change docs, so a checkpoint commit no longer makes a repo look due for a release.
