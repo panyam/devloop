@@ -1,5 +1,17 @@
 # Devloop Release Notes
 
+## [v0.5.1] - 2026-12-05
+
+This release fixes two problems from forgemirror's first nights. New GitLab mirrors could get a dependabot branch as their default, and the nightly launchd job ran during a sleeping Mac's brief dark wake with no network.
+
+### Changed
+
+- `forgemirror --install` now starts the job every hour with `--daily`. `--daily` syncs only when no clean full run finished in the last 20 hours, and only when github.com and every target host resolve. A run that loses the network partway doesn't count as clean, so the next hourly start tries again (PR 74).
+
+### Fixed
+
+- A sync sets each mirror's default branch to GitHub's. GitLab and Forgejo make the first branch pushed the default, and refuse to delete it, so `push --prune` failed on those mirrors (PR 74).
+
 ## [v0.5.0] - 2026-12-04
 
 This release adds forgemirror, a second command that mirrors GitHub repos to GitLab and Codeberg every night. It replaces the forge-mirror.sh script from the dotfiles repo and keeps that script's cache files, so it picks up from the script's state.
