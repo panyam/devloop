@@ -12,6 +12,8 @@ import (
 type SourceRepo struct {
 	Owner, Name, Description string
 	Private                  bool
+	// DefaultBranch is GitHub's default branch, or "" for an empty repo.
+	DefaultBranch string
 }
 
 // FullName is owner/name.
@@ -33,18 +35,21 @@ type GitHub struct{}
 
 func (GitHub) List(owner string) ([]SourceRepo, error) {
 	out, err := exec.Command("gh", "repo", "list", owner, "--source", "--limit", "1000",
-		"--json", "name,visibility,description").Output()
+		"--json", "name,visibility,description,defaultBranchRef").Output()
 	if err != nil {
 		return nil, fmt.Errorf("gh repo list %s: %w", owner, exitDetail(err))
 	}
-	var rows []struct{ Name, Visibility, Description string }
+	var rows []struct {
+		Name, Visibility, Description string
+		DefaultBranchRef              struct{ Name string }
+	}
 	if err := json.Unmarshal(out, &rows); err != nil {
 		return nil, fmt.Errorf("gh repo list %s: %w", owner, err)
 	}
 	repos := make([]SourceRepo, 0, len(rows))
 	for _, r := range rows {
 		repos = append(repos, SourceRepo{Owner: owner, Name: r.Name, Description: r.Description,
-			Private: !strings.EqualFold(r.Visibility, "public")})
+			Private: !strings.EqualFold(r.Visibility, "public"), DefaultBranch: r.DefaultBranchRef.Name})
 	}
 	return repos, nil
 }

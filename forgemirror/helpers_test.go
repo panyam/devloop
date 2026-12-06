@@ -3,6 +3,7 @@ package forgemirror
 import (
 	"bytes"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -99,13 +100,33 @@ func (s *fakeSource) URL(owner, name string) string {
 }
 
 // fakeForge keeps mirrors as bare repos under dir, so pushes are real.
+// Like GitLab, a new mirror takes the first branch pushed to it as its
+// default, and refuses a push that deletes the default branch.
 type fakeForge struct {
 	dir string
+	// offline makes Get fail the way a lookup fails with no network.
+	offline bool
 
 	mu      sync.Mutex
 	private map[string]bool
 	calls   []string
 }
+
+const preReceive = `#!/bin/sh
+head=$(git symbolic-ref -q HEAD)
+while read old new ref; do
+  if [ "$ref" = "$head" ] && [ "$new" = 0000000000000000000000000000000000000000 ]; then
+    echo "cannot delete the default branch"; exit 1
+  fi
+done
+`
+
+const postReceive = `#!/bin/sh
+git rev-parse -q --verify HEAD >/dev/null && exit 0
+while read old new ref; do
+  case "$ref" in refs/heads/*) git symbolic-ref HEAD "$ref"; exit 0;; esac
+done
+`
 
 func newFakeForge(t *testing.T, dir string) *fakeForge {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -135,12 +156,40 @@ func (f *fakeForge) called(prefix string) int {
 }
 
 func (f *fakeForge) Get(owner, name string) (Mirror, error) {
-	if _, err := os.Stat(f.path(owner, name)); err != nil {
+	if f.offline {
+		return Mirror{}, &net.DNSError{Err: "no such host", Name: "lab.test", IsNotFound: true}
+	}
+	p := f.path(owner, name)
+	if _, err := os.Stat(p); err != nil {
 		return Mirror{}, ErrNotFound
+	}
+	def := ""
+	if exec.Command("git", "-C", p, "rev-parse", "-q", "--verify", "HEAD").Run() == nil {
+		out, _ := exec.Command("git", "-C", p, "symbolic-ref", "--short", "HEAD").Output()
+		def = strings.TrimSpace(string(out))
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return Mirror{Private: f.private[owner+"/"+name]}, nil
+	return Mirror{Private: f.private[owner+"/"+name], DefaultBranch: def}, nil
+}
+
+// defaultBranch is the mirror's default branch, or "" before any push.
+func (f *fakeForge) defaultBranch(t *testing.T, owner, name string) string {
+	t.Helper()
+	m, err := f.Get(owner, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m.DefaultBranch
+}
+
+func (f *fakeForge) SetDefaultBranch(owner, name, branch string) error {
+	f.record("default %s/%s %s", owner, name, branch)
+	out, err := exec.Command("git", "-C", f.path(owner, name), "symbolic-ref", "HEAD", "refs/heads/"+branch).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("%v: %s", err, out)
+	}
+	return nil
 }
 
 func (f *fakeForge) Create(owner, name string, private bool, desc, website string) error {
@@ -149,8 +198,15 @@ func (f *fakeForge) Create(owner, name string, private bool, desc, website strin
 	if err := os.MkdirAll(p, 0o755); err != nil {
 		return err
 	}
-	if out, err := exec.Command("git", "-C", p, "init", "-q", "--bare").CombinedOutput(); err != nil {
-		return fmt.Errorf("%v: %s", err, out)
+	for _, args := range [][]string{{"init", "-q", "--bare"}, {"symbolic-ref", "HEAD", "refs/heads/none-yet"}} {
+		if out, err := exec.Command("git", append([]string{"-C", p}, args...)...).CombinedOutput(); err != nil {
+			return fmt.Errorf("%v: %s", err, out)
+		}
+	}
+	for hook, body := range map[string]string{"pre-receive": preReceive, "post-receive": postReceive} {
+		if err := os.WriteFile(filepath.Join(p, "hooks", hook), []byte(body), 0o755); err != nil {
+			return err
+		}
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -215,7 +271,7 @@ func (fx *fixture) repo(t *testing.T, name string, private bool) *upstream {
 	u := newUpstream(t, fx.root, "acme", name)
 	u.commit("first")
 	u.push("main")
-	fx.src.repos = append(fx.src.repos, SourceRepo{Owner: "acme", Name: name, Private: private})
+	fx.src.repos = append(fx.src.repos, SourceRepo{Owner: "acme", Name: name, Private: private, DefaultBranch: "main"})
 	return u
 }
 

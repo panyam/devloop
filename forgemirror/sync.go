@@ -24,6 +24,8 @@ type Runner struct {
 	// Batch is how many refs one push sends (default 25). Codeberg answers
 	// 504 to one push of a few hundred refs.
 	Batch int
+	// Resolve looks up a host for Due. Nil means the system resolver.
+	Resolve func(host string) error
 
 	mu sync.Mutex
 }
@@ -44,6 +46,8 @@ type Summary struct {
 	Diverged []string
 	// Failures lists the steps that failed, such as "push gitlab o/n".
 	Failures []string
+	// Offline counts the failures that came from the network.
+	Offline int
 }
 
 func (s Summary) String() string {
@@ -137,6 +141,11 @@ func (r *Runner) Sync(opts Options) (Summary, error) {
 		if err := r.State.WriteLastRun(text); err != nil {
 			r.logf("writing last-run: %v", err)
 		}
+		if sum.Offline == 0 {
+			if err := r.State.WriteLastClean(time.Now()); err != nil {
+				r.logf("writing last-clean: %v", err)
+			}
+		}
 	}
 	if len(sum.Diverged) > 0 {
 		r.notify(fmt.Sprintf("%d mirrors have commits GitHub lacks and were not synced. Run forgemirror --status.", len(sum.Diverged)))
@@ -145,6 +154,15 @@ func (r *Runner) Sync(opts Options) (Summary, error) {
 		r.notify(fmt.Sprintf("%d mirror steps failed; see the log.", len(sum.Failures)))
 	}
 	return sum, nil
+}
+
+// fail records a failed step, and counts it as offline when the network
+// caused it.
+func (s *Summary) fail(step string, err error) {
+	s.Failures = append(s.Failures, step)
+	if isOffline(err) {
+		s.Offline++
+	}
 }
 
 // update applies f to the summary under the runner's lock.
@@ -169,10 +187,11 @@ func (r *Runner) syncRepo(repo SourceRepo, opts Options, slots *int, sum *Summar
 	}
 	fail := func(step string, err error) {
 		r.logf("  %s: %v", step, err)
-		r.update(func() { sum.Failures = append(sum.Failures, step) })
+		r.update(func() { sum.fail(step, err) })
 	}
 
 	var ready []*Target
+	found := map[string]Mirror{}
 	created := false
 	for _, t := range targets {
 		f := r.Forges[t.Name]
@@ -186,6 +205,7 @@ func (r *Runner) syncRepo(repo SourceRepo, opts Options, slots *int, sum *Summar
 					fail(t.Name+" "+full, err)
 				}
 			}
+			found[t.Name] = m
 			ready = append(ready, t)
 		case errors.Is(err, ErrNotFound):
 			if !created {
@@ -242,7 +262,7 @@ func (r *Runner) syncRepo(repo SourceRepo, opts Options, slots *int, sum *Summar
 		return // an empty repo has nothing to push
 	}
 	for _, t := range ready {
-		blocked, err := r.push(t, repo, mine, opts.Overwrite)
+		blocked, err := r.push(t, repo, found[t.Name], mine, opts.Overwrite)
 		switch {
 		case err != nil:
 			fail("push "+t.Name+" "+full, err)
@@ -261,9 +281,11 @@ func (r *Runner) syncRepo(repo SourceRepo, opts Options, slots *int, sum *Summar
 	}
 }
 
-// push makes t's mirror match mine. When the mirror holds commits GitHub
-// never had, it pushes nothing and returns those refs, unless overwrite.
-func (r *Runner) push(t *Target, repo SourceRepo, mine map[string]string, overwrite bool) ([]Diff, error) {
+// push makes t's mirror match mine, and its default branch match GitHub's.
+// When the mirror holds commits GitHub never had, it pushes nothing and
+// returns those refs, unless overwrite. m is the mirror as Get read it,
+// or zero for a mirror this run created.
+func (r *Runner) push(t *Target, repo SourceRepo, m Mirror, mine map[string]string, overwrite bool) ([]Diff, error) {
 	full := repo.FullName()
 	dir := r.State.RepoDir(repo.Owner, repo.Name)
 	url := t.mirrorURL(repo.Owner, repo.Name)
@@ -279,6 +301,17 @@ func (r *Runner) push(t *Target, repo SourceRepo, mine map[string]string, overwr
 		if err := r.Forges[t.Name].Unprotect(repo.Owner, repo.Name); err != nil {
 			return nil, err
 		}
+	}
+	// The forge refuses to delete its default branch, so when GitHub's
+	// default already exists on the mirror, move the default before the
+	// push prunes the old one. Otherwise set it once the push creates it.
+	want := repo.DefaultBranch
+	setDefault := want != "" && m.DefaultBranch != want && mine["refs/heads/"+want] != ""
+	if setDefault && theirs["refs/heads/"+want] != "" {
+		if err := r.Forges[t.Name].SetDefaultBranch(repo.Owner, repo.Name, want); err != nil {
+			return nil, err
+		}
+		setDefault = false
 	}
 	var stale []string
 	for ref, sha := range mine {
@@ -297,6 +330,11 @@ func (r *Runner) push(t *Target, repo SourceRepo, mine map[string]string, overwr
 			args = append(args, "+"+ref+":"+ref)
 		}
 		if _, err := mirrorGit(t, dir, args...); err != nil {
+			return nil, err
+		}
+	}
+	if setDefault {
+		if err := r.Forges[t.Name].SetDefaultBranch(repo.Owner, repo.Name, want); err != nil {
 			return nil, err
 		}
 	}
@@ -327,6 +365,9 @@ func (r *Runner) deletions(listed map[string]SourceRepo, opts Options, sum *Summ
 			doomed = append(doomed, e)
 		case err != nil:
 			r.logf("  lookup %s: %v", e.Repo, err)
+			if isOffline(err) {
+				sum.Offline++
+			}
 		case now != e.Repo && r.State.Has(e.Target, now):
 			doomed = append(doomed, e)
 		}
@@ -347,7 +388,7 @@ func (r *Runner) deletions(listed map[string]SourceRepo, opts Options, sum *Summ
 		}
 		if err := r.Forges[e.Target].Delete(owner, name); err != nil {
 			r.logf("  delete %s %s: %v", e.Target, e.Repo, err)
-			sum.Failures = append(sum.Failures, "delete "+e.Target+" "+e.Repo)
+			sum.fail("delete "+e.Target+" "+e.Repo, err)
 			continue
 		}
 		r.logf("  deleted %s %s", e.Target, e.Repo)
