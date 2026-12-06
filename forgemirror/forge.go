@@ -18,7 +18,11 @@ import (
 var ErrNotFound = errors.New("not found")
 
 // Mirror is a repo on a target forge, as Get reads it.
-type Mirror struct{ Private bool }
+type Mirror struct {
+	Private bool
+	// DefaultBranch is "" until the mirror has a branch.
+	DefaultBranch string
+}
 
 // Forge is the API of a target forge. Every method takes the mirror's
 // owner and name, which match the GitHub repo's.
@@ -31,6 +35,9 @@ type Forge interface {
 	Create(owner, name string, private bool, desc, website string) error
 	// SetPrivate changes the mirror's visibility.
 	SetPrivate(owner, name string, private bool) error
+	// SetDefaultBranch makes branch, which must exist on the mirror, its
+	// default. GitLab and Forgejo refuse to delete a mirror's default branch.
+	SetDefaultBranch(owner, name, branch string) error
 	// Unprotect removes every branch protection rule, since protection
 	// refuses the force pushes and deletions a mirror needs.
 	Unprotect(owner, name string) error
@@ -155,7 +162,8 @@ func projectPath(owner, name string) string { return "/projects/" + url.PathEsca
 
 func (g gitlab) Get(owner, name string) (Mirror, error) {
 	var p struct {
-		Visibility string `json:"visibility"`
+		Visibility    string `json:"visibility"`
+		DefaultBranch string `json:"default_branch"`
 	}
 	code, err := g.c.do("GET", projectPath(owner, name), nil, &p)
 	switch {
@@ -166,7 +174,7 @@ func (g gitlab) Get(owner, name string) (Mirror, error) {
 	case code != 200:
 		return Mirror{}, fmt.Errorf("GET %s: HTTP %d", projectPath(owner, name), code)
 	}
-	return Mirror{Private: p.Visibility != "public"}, nil
+	return Mirror{Private: p.Visibility != "public", DefaultBranch: p.DefaultBranch}, nil
 }
 
 func visibility(private bool) string {
@@ -218,6 +226,10 @@ func (g gitlab) SetPrivate(owner, name string, private bool) error {
 	return g.c.expect("PUT", projectPath(owner, name), map[string]any{"visibility": visibility(private)}, 200)
 }
 
+func (g gitlab) SetDefaultBranch(owner, name, branch string) error {
+	return g.c.expect("PUT", projectPath(owner, name), map[string]any{"default_branch": branch}, 200)
+}
+
 func (g gitlab) Unprotect(owner, name string) error {
 	var branches []struct {
 		Name string `json:"name"`
@@ -254,7 +266,9 @@ func repoPath(owner, name string) string {
 
 func (f forgejo) Get(owner, name string) (Mirror, error) {
 	var r struct {
-		Private bool `json:"private"`
+		Private       bool   `json:"private"`
+		DefaultBranch string `json:"default_branch"`
+		Empty         bool   `json:"empty"`
 	}
 	code, err := f.c.do("GET", repoPath(owner, name), nil, &r)
 	switch {
@@ -265,7 +279,11 @@ func (f forgejo) Get(owner, name string) (Mirror, error) {
 	case code != 200:
 		return Mirror{}, fmt.Errorf("GET %s: HTTP %d", repoPath(owner, name), code)
 	}
-	return Mirror{Private: r.Private}, nil
+	m := Mirror{Private: r.Private}
+	if !r.Empty {
+		m.DefaultBranch = r.DefaultBranch
+	}
+	return m, nil
 }
 
 func (f forgejo) Create(owner, name string, private bool, desc, website string) error {
@@ -295,6 +313,10 @@ func (f forgejo) Create(owner, name string, private bool, desc, website string) 
 
 func (f forgejo) SetPrivate(owner, name string, private bool) error {
 	return f.c.expect("PATCH", repoPath(owner, name), map[string]any{"private": private}, 200)
+}
+
+func (f forgejo) SetDefaultBranch(owner, name, branch string) error {
+	return f.c.expect("PATCH", repoPath(owner, name), map[string]any{"default_branch": branch}, 200)
 }
 
 func (f forgejo) Unprotect(owner, name string) error {

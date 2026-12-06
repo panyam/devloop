@@ -165,6 +165,48 @@ func TestGitLabSetPrivate(t *testing.T) {
 	}
 }
 
+func TestGitLabDefaultBranch(t *testing.T) {
+	api, srv := newFakeAPI(t, map[string]route{
+		"GET /projects/panyam%2Fapp":   {200, `{"visibility":"public","default_branch":"dependabot/x"}`},
+		"GET /projects/panyam%2Fempty": {200, `{"visibility":"public","default_branch":null}`},
+		"PUT /projects/panyam%2Fapp":   {200, `{}`},
+	})
+	g := gitlabFor(srv)
+	if m, err := g.Get("panyam", "app"); err != nil || m.DefaultBranch != "dependabot/x" {
+		t.Errorf("get: %+v %v", m, err)
+	}
+	if m, err := g.Get("panyam", "empty"); err != nil || m.DefaultBranch != "" {
+		t.Errorf("empty project: %+v %v", m, err)
+	}
+	if err := g.SetDefaultBranch("panyam", "app", "main"); err != nil {
+		t.Fatal(err)
+	}
+	if b := api.find("PUT /projects/panyam%2Fapp").body; b["default_branch"] != "main" || len(b) != 1 {
+		t.Errorf("PUT body = %v", b)
+	}
+}
+
+func TestForgejoDefaultBranch(t *testing.T) {
+	api, srv := newFakeAPI(t, map[string]route{
+		"GET /repos/panyam/app":   {200, `{"default_branch":"gh-pages","empty":false}`},
+		"GET /repos/panyam/new":   {200, `{"default_branch":"main","empty":true}`},
+		"PATCH /repos/panyam/app": {200, `{}`},
+	})
+	f := forgejoFor(srv)
+	if m, err := f.Get("panyam", "app"); err != nil || m.DefaultBranch != "gh-pages" {
+		t.Errorf("get: %+v %v", m, err)
+	}
+	if m, err := f.Get("panyam", "new"); err != nil || m.DefaultBranch != "" {
+		t.Errorf("an empty repo has no default branch yet: %+v %v", m, err)
+	}
+	if err := f.SetDefaultBranch("panyam", "app", "master"); err != nil {
+		t.Fatal(err)
+	}
+	if b := api.find("PATCH /repos/panyam/app").body; b["default_branch"] != "master" || len(b) != 1 {
+		t.Errorf("PATCH body = %v", b)
+	}
+}
+
 func TestForgejoCreate(t *testing.T) {
 	api, srv := newFakeAPI(t, map[string]route{
 		"POST /user/repos":              {201, `{}`},

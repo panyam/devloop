@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/panyam/devloop/forgemirror"
 	"github.com/spf13/cobra"
@@ -20,6 +21,7 @@ func main() {
 	var (
 		configPath                                 string
 		dryRun, overwrite, status, install, remove bool
+		daily                                      bool
 		only                                       string
 		jobs                                       int
 	)
@@ -36,7 +38,8 @@ that mirror's sync until the commit reaches GitHub, or --overwrite drops it.
   forgemirror --status               last run, counts, diverged and stale mirrors
   forgemirror --status --only o/name compare each ref with GitHub, live
   forgemirror --only o/name --overwrite
-  forgemirror --install              sync daily at 03:30 through launchd`,
+  forgemirror --daily                sync only if no clean run in 20 hours and online
+  forgemirror --install              start --daily every hour through launchd`,
 		Args:         cobra.NoArgs,
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -76,6 +79,16 @@ that mirror's sync until the commit reaches GitHub, or --overwrite drops it.
 			if status {
 				return r.Status(only)
 			}
+			if daily {
+				if due, why := r.Due(time.Now()); !due {
+					// launchd starts us hourly, so stay quiet once the day's
+					// run is done, and log one line when offline.
+					if strings.HasPrefix(why, "offline") {
+						fmt.Printf("%s skipped, %s\n", time.Now().Format("2006-01-02 15:04"), why)
+					}
+					return nil
+				}
+			}
 			sum, err := r.Sync(forgemirror.Options{DryRun: dryRun, Only: only, Overwrite: overwrite})
 			if err != nil {
 				return err
@@ -93,7 +106,8 @@ that mirror's sync until the commit reaches GitHub, or --overwrite drops it.
 	f.BoolVar(&overwrite, "overwrite", false, "sync a diverged mirror anyway, dropping its extra commits (needs --only)")
 	f.BoolVar(&status, "status", false, "show the last run and the mirrors that need attention")
 	f.IntVar(&jobs, "jobs", 0, "repos to sync at a time (default: the config's jobs, else 4)")
-	f.BoolVar(&install, "install", false, "sync daily at 03:30 through launchd")
+	f.BoolVar(&daily, "daily", false, "sync only when no clean full run finished in the last 20 hours and every host resolves")
+	f.BoolVar(&install, "install", false, "start --daily every hour through launchd")
 	f.BoolVar(&remove, "uninstall", false, "remove the launchd agent")
 	if err := root.Execute(); err != nil {
 		os.Exit(1)
@@ -138,11 +152,10 @@ func installAgent(config string) error {
 <dict>
   <key>Label</key><string>%s</string>
   <key>ProgramArguments</key>
-  <array><string>%s</string><string>--config</string><string>%s</string></array>
+  <array><string>%s</string><string>--config</string><string>%s</string><string>--daily</string></array>
   <key>EnvironmentVariables</key>
   <dict><key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string></dict>
-  <key>StartCalendarInterval</key>
-  <dict><key>Hour</key><integer>3</integer><key>Minute</key><integer>30</integer></dict>
+  <key>StartInterval</key><integer>3600</integer>
   <key>StandardOutPath</key><string>%s/launchd.log</string>
   <key>StandardErrorPath</key><string>%s/launchd.log</string>
 </dict>
@@ -156,7 +169,7 @@ func installAgent(config string) error {
 	if out, err := exec.Command("launchctl", "bootstrap", domain, plistPath()).CombinedOutput(); err != nil {
 		return fmt.Errorf("launchctl bootstrap: %v: %s", err, out)
 	}
-	fmt.Printf("installed: daily at 03:30. Run now with: launchctl kickstart %s/%s\n", domain, label)
+	fmt.Printf("installed: starts hourly, and syncs once a day when online. Run now with: launchctl kickstart %s/%s\n", domain, label)
 	return nil
 }
 

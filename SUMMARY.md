@@ -172,10 +172,10 @@ one `Forge` interface. User docs are in `cmd/dagbump/README.md`.
 
 ## 8. forgemirror
 
-`cmd/forgemirror` and `forgemirror/` copy GitHub repos to GitLab and Codeberg every night. GitHub
+`cmd/forgemirror` and `forgemirror/` copy GitHub repos to GitLab and Forgejo hosts once a day. GitHub
 is the only source, and a sync refuses to overwrite a mirror ref whose commit GitHub never had.
 The tool talks to the forges over their REST APIs, not through `glab`, since it needs repo
-creation, visibility, branch protection and deletion. It has its own config
+creation, visibility, default branches, branch protection and deletion. It has its own config
 (`forgemirror.yml`) and shares nothing with dagbump. It ports `forge-mirror.sh` from the
 dotfiles repo and keeps that script's cache layout (issue 71). User docs are in
 `cmd/forgemirror/README.md`.

@@ -18,6 +18,7 @@ import (
 //	                    is when that sync finished
 //	diverged/<t>/<o>/<n> the refs that stopped the last sync, one per line
 //	last-run            the summary of the last full run
+//	last-clean          when the last full run with no network failure ended
 //	repos/<o>/<n>.git   bare copies, fetched from GitHub only
 type State struct {
 	Dir string

@@ -281,3 +281,48 @@ func TestStatus(t *testing.T) {
 		t.Errorf("summary:\n%s", fx.out)
 	}
 }
+
+// A new mirror takes the first branch pushed as its default. Sorted, a
+// dependabot branch goes before main, so the sync has to set main.
+func TestSyncSetsDefaultBranch(t *testing.T) {
+	fx := newFixture(t)
+	u := fx.repo(t, "pub", false)
+	run(t, u.work, "branch", "dependabot/bump")
+	u.push("dependabot/bump")
+
+	if sum := fx.sync(t, Options{}); len(sum.Failures) != 0 {
+		t.Fatalf("summary %s, failures %v\n%s", sum, sum.Failures, fx.out)
+	}
+	for name, f := range map[string]*fakeForge{"lab": fx.lab, "berg": fx.berg} {
+		if got := f.defaultBranch(t, "acme", "pub"); got != "main" {
+			t.Errorf("%s default branch = %q, want main", name, got)
+		}
+	}
+	before := fx.lab.called("default ")
+	fx.sync(t, Options{})
+	if n := fx.lab.called("default "); n != before {
+		t.Errorf("a run with the right default set it again (%d calls, was %d)", n, before)
+	}
+}
+
+// A mirror whose default is a branch GitHub then deletes: the forge refuses
+// to delete its default, so the sync moves the default to main first.
+func TestSyncDeletesOldDefaultBranch(t *testing.T) {
+	fx := newFixture(t)
+	u := fx.repo(t, "pub", false)
+	run(t, u.work, "branch", "dependabot/bump")
+	u.push("dependabot/bump")
+	fx.sync(t, Options{})
+	if err := fx.lab.SetDefaultBranch("acme", "pub", "dependabot/bump"); err != nil {
+		t.Fatal(err)
+	}
+
+	u.push(":dependabot/bump")
+	if sum := fx.sync(t, Options{}); len(sum.Failures) != 0 {
+		t.Fatalf("summary %s, failures %v\n%s", sum, sum.Failures, fx.out)
+	}
+	sameRefs(t, "lab pub", refs(t, fx.lab.path("acme", "pub")), refs(t, u.bare))
+	if got := fx.lab.defaultBranch(t, "acme", "pub"); got != "main" {
+		t.Errorf("lab default branch = %q, want main", got)
+	}
+}

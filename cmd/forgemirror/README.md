@@ -11,12 +11,19 @@ refuses (see [Divergence](#divergence)).
 
 ```
 make install-forgemirror
-forgemirror --install        # sync daily at 03:30 through launchd (macOS)
+forgemirror --install        # start --daily every hour through launchd (macOS)
 ```
 
 `--install` writes `~/Library/LaunchAgents/com.panyam.forge-mirror.plist`. The agent runs the
-installed binary with `--config` set to the config's absolute path. Logs go to
-`~/Library/Logs/forge-mirror/launchd.log`. `--uninstall` removes the agent.
+installed binary every hour with `--daily`, and with `--config` set to the config's absolute
+path. Logs go to `~/Library/Logs/forge-mirror/launchd.log`. `--uninstall` removes the agent.
+
+A laptop is often asleep at any fixed hour. launchd then runs a missed job in a short dark wake,
+and the Mac goes back to sleep with the run's network gone. So `--daily` syncs only when no clean
+full run finished in the last 20 hours, and github.com plus every target host resolve. Otherwise
+it exits at once, with one log line when a host doesn't resolve. A clean run is a full run with
+no failure that came from the network, so a run that loses the network partway counts for
+nothing, and the next hourly start tries again.
 
 ## Config
 
@@ -110,6 +117,12 @@ them to GitHub and the next sync fast-forwards. To drop them, run
 Before a GitLab push that force-updates or deletes a ref, the sync removes branch protection.
 GitLab protects the default branch on the first push, and protection refuses both.
 
+Each sync also sets the mirror's default branch to GitHub's. A new mirror takes the first branch
+pushed to it as its default, and a sorted push can send a dependabot branch before `main`. GitLab
+and Forgejo both refuse to delete a default branch. So when GitHub's default already exists on
+the mirror, the sync moves the default before the push prunes the old branch. Otherwise it sets
+the default once the push has created the branch.
+
 ## Cache layout
 
 forge-mirror.sh used the same files, so either tool can pick up from the other.
@@ -119,4 +132,5 @@ forge-mirror.sh used the same files, so either tool can pick up from the other.
   is when that sync finished.
 - `diverged/<target>/<owner>/<name>`: the refs that stopped the last sync.
 - `last-run`: the last full run's summary.
+- `last-clean`: when the last full run with no network failure finished. `--daily` reads it.
 - `repos/<owner>/<name>.git`: bare copies.
