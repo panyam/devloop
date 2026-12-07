@@ -38,7 +38,14 @@ config change.
   after it on both release paths. Parallel first fetches of one repo got one refused and cached
   for hours (issue 47). Keep a new release step that hits the proxy behind the wait.
 - `Update` runs the check step (`checkSteps`) after the Go edits and the npm adds, so `check:`
-  sees both (issue 25). A new edit step goes before it.
+  sees both (issue 25). A new edit step goes before it. `vetBaseline` records vet findings
+  before the first edit, so a new edit step that touches a Go folder must add it there too
+  (issue 75).
+- Release steps 8 to 10 live in `publishSteps`, which `release --resume` and `apply`'s resume
+  of a failed unit share. A new step after the push goes there and must do nothing when its
+  work is already done (issue 76).
+- `checkNpmLogin` runs before any write in a release, and in `apply` before the first unit. The
+  release tests run a fake `npm` from `npmFixture` in `resume_test.go` (issue 77).
 - `plan --vuln` runs govulncheck through `go run` at `GovulncheckVersion`. An installed binary
   built with an older Go fails to load a newer standard library. A folder that fails to scan goes
   into the plan's `not_scanned` list, and the scan goes on (issue 53).

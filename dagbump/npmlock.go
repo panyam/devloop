@@ -278,3 +278,68 @@ func isPnpmWorkspaceRoot(dir string) bool {
 	_, err := os.Stat(filepath.Join(dir, "pnpm-workspace.yaml"))
 	return err == nil
 }
+
+// otpFlag returns the --otp argument for npm publish: the code from
+// ReleaseOptions.OTP, or a command substitution of the manifest's
+// npm_otp_cmd, so the code is read when the publish runs.
+func (g *Graph) otpFlag(opts ReleaseOptions) string {
+	if opts.OTP != "" {
+		return " --otp=" + shellQuote(opts.OTP)
+	}
+	if g.Manifest != nil && g.Manifest.NpmOtpCmd != "" {
+		return ` --otp="$(` + g.Manifest.NpmOtpCmd + `)"`
+	}
+	return ""
+}
+
+// whoamiCmd is the command that shows who publishes with manager. yarn
+// packages publish through npm (see npmPublishCmd).
+func whoamiCmd(manager string) string {
+	if manager == "pnpm" {
+		return "pnpm"
+	}
+	return "npm"
+}
+
+// checkNpmLogin runs `<tool> whoami` once per tool and folder for the
+// packages a release publishes, and fails when it fails or prints nothing.
+// npm answers an unauthenticated publish of a new package with 404, which
+// doesn't name auth, and the publish runs after the tags are pushed
+// (issue 77). A dry run prints the check without running it.
+func checkNpmLogin(p *Project, r *Runner, pkgs []*NpmPackage) error {
+	seen := map[string]bool{}
+	for _, n := range pkgs {
+		tool := whoamiCmd(n.Manager)
+		dir := filepath.Join(p.Dir, n.Dir)
+		if seen[tool+" "+dir] {
+			continue
+		}
+		seen[tool+" "+dir] = true
+		if r.DryRun {
+			r.Note("check the npm login: %s whoami in %s", tool, dirOrDot(n.Dir))
+			continue
+		}
+		out, err := run(dir, nil, tool, "whoami")
+		if err == nil && strings.TrimSpace(out) != "" {
+			continue
+		}
+		msg := fmt.Sprintf("%s whoami in %s printed no user", tool, CompactPath(dir))
+		if err != nil {
+			msg = err.Error()
+		}
+		fix := "run `npm login`"
+		if tool == "pnpm" {
+			fix = "run `pnpm login`; pnpm reads auth from its own global config before ~/.npmrc, so a stale token there hides `npm login`"
+		}
+		return fmt.Errorf("%s is not logged in to npm, and its publish would fail after the tags are pushed: %s\n  %s", p.Name, msg, fix)
+	}
+	return nil
+}
+
+// npmHasVersion reports whether npm serves name at v. Any error counts as
+// no, so the caller publishes and npm gives the real answer.
+func npmHasVersion(name, v string) bool {
+	v = strings.TrimPrefix(v, "v")
+	out, err := run(os.TempDir(), nil, "npm", "view", name+"@"+v, "version")
+	return err == nil && strings.TrimSpace(out) == v
+}

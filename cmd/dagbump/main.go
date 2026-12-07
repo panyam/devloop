@@ -977,6 +977,7 @@ func prFlags(c *cobra.Command) func() *dagbump.PROptions {
 
 func applyCmd() *cobra.Command {
 	var maxReleases int
+	var otp string
 	var ignoreWindow bool
 	var dryRun, yes, allowEmpty bool
 	var wait, proxyWait time.Duration
@@ -1028,9 +1029,10 @@ Without --dry-run or --yes it only checks the plan and prints the releases.`,
 				return err
 			}
 			return dagbump.Apply(m, pf, dagbump.ApplyOptions{DryRun: dryRun, Wait: wait, ProxyWait: proxyWait, CheckLevel: checkLevel, PR: pr(), Out: os.Stdout,
-				MaxReleases: maxReleases, IgnoreWindow: ignoreWindow})
+				MaxReleases: maxReleases, IgnoreWindow: ignoreWindow, OTP: otp})
 		},
 	}
+	c.Flags().StringVar(&otp, "otp", "", "npm one-time code for each npm publish; it expires in about 30s, so set npm_otp_cmd in the manifest for a long run")
 	c.Flags().IntVar(&maxReleases, "max-releases", 0, "stop before the next release once this many units released (0: no limit); a rerun goes on")
 	c.Flags().BoolVar(&ignoreWindow, "ignore-window", false, "run outside the manifest's release_windows (a freeze still holds)")
 	c.Flags().BoolVar(&dryRun, "dry-run", false, "print every step, change nothing")
@@ -1215,7 +1217,12 @@ changed since their own last tag, plus the unit's modules that require them.
 
 Without a .dagbump.yaml it drives make bump-root / bump-siblings / tag when
 the Makefile has them, else plain git tag. Either way it waits for the Go
-proxy after the push.`,
+proxy after the push.
+
+--resume finishes a release that failed after its tags were pushed. It reads
+the version (--version, or the latest tag), the tags, the npm packages and the
+notes (the tag annotation) from git, then runs steps 8 and 9, skipping a
+package npm already serves.`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			g, u, err := prepare(optArg(args), dryRun)
@@ -1231,7 +1238,11 @@ proxy after the push.`,
 			}
 			r := &dagbump.Runner{DryRun: dryRun, Out: os.Stdout}
 			opts.PR = pr()
-			rp, err := g.Release(u, r, opts)
+			release := g.Release
+			if opts.Resume {
+				release = g.Resume
+			}
+			rp, err := release(u, r, opts)
 			if err != nil {
 				return err
 			}
@@ -1253,6 +1264,8 @@ proxy after the push.`,
 	c.Flags().BoolVar(&opts.Force, "force", false, "release even with no unreleased commits")
 	c.Flags().BoolVar(&ignoreWindow, "ignore-window", false, "release outside the manifest's release_windows (a freeze still holds)")
 	c.Flags().DurationVar(&opts.ProxyWait, "proxy-wait", 10*time.Minute, "how long to wait for the Go proxy to serve the new tags (0 skips)")
+	c.Flags().BoolVar(&opts.Resume, "resume", false, "finish a release whose tags are already on origin: npm publish, proxy wait, GitHub release")
+	c.Flags().StringVar(&opts.OTP, "otp", "", "npm one-time code for each npm publish (overrides the manifest's npm_otp_cmd)")
 	pr = prFlags(c)
 	return c
 }

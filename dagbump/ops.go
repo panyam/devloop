@@ -197,6 +197,10 @@ func (g *Graph) Update(u *Unit, r *Runner, opts UpdateOptions) (string, error) {
 	if err := g.waitAvailable(edges, r, opts.Wait); err != nil {
 		return "", err
 	}
+	vetBefore, err := vetBaseline(u, r, edges, opts)
+	if err != nil {
+		return "", err
+	}
 	touched := map[string]bool{}
 	var npmCmds [][2]string // dir, command
 	bumped := map[string]map[string]bool{}
@@ -292,7 +296,13 @@ func (g *Graph) Update(u *Unit, r *Runner, opts UpdateOptions) (string, error) {
 		saved := r.Env
 		r.Env = append(append([]string{}, r.Env...), "CI=true")
 		for _, s := range steps {
-			if err := r.Step(filepath.Join(p.Dir, s[0]), s[1]); err != nil {
+			var err error
+			if s[1] == vetBaselineCmd {
+				err = vetCompare(u, r, s[0], vetBefore[s[0]])
+			} else {
+				err = r.Step(filepath.Join(p.Dir, s[0]), s[1])
+			}
+			if err != nil {
 				r.Env = saved
 				return "", err
 			}
@@ -356,11 +366,18 @@ func checkSteps(u *Unit, goDirs, npmDirs map[string]bool, level string) ([][2]st
 	}
 	var steps [][2]string
 	for _, dir := range sortedKeys(goDirs) {
-		if level == "build" {
+		switch {
+		case level == "build":
 			steps = append(steps, [2]string{dir, buildCheckCmd})
-		} else {
+			continue
+		case u.Config.Vet == "strict":
 			steps = append(steps, [2]string{dir, "go vet ./..."}, [2]string{dir, "go test ./..."})
+			continue
+		case u.Config.Vet != "off":
+			steps = append(steps, [2]string{dir, vetBaselineCmd})
 		}
+		// go test runs a subset of vet, which would fail on old findings.
+		steps = append(steps, [2]string{dir, "go test -vet=off ./..."})
 	}
 	for _, dir := range sortedKeys(npmDirs) {
 		var pkg *NpmPackage
@@ -384,6 +401,70 @@ func checkSteps(u *Unit, goDirs, npmDirs map[string]bool, level string) ([][2]st
 		}
 	}
 	return steps, nil
+}
+
+// vetBaseline records go vet's findings in each Go folder the update will
+// touch, before any edit, so the check after it fails only on findings the
+// update adds (issue 75). It returns nil when the check won't compare.
+func vetBaseline(u *Unit, r *Runner, edges []*Edge, opts UpdateOptions) (map[string]map[string]bool, error) {
+	if opts.NoBuild {
+		return nil, nil
+	}
+	goDirs := map[string]bool{}
+	for _, e := range edges {
+		if e.Kind == "go" {
+			goDirs[e.FromDir] = true
+		}
+	}
+	for _, st := range securitySteps(u, opts.Security) {
+		if strings.HasPrefix(st[1], "go ") {
+			goDirs[st[0]] = true
+		}
+	}
+	steps, err := checkSteps(u, goDirs, nil, opts.CheckLevel)
+	if err != nil {
+		return nil, err
+	}
+	before := map[string]map[string]bool{}
+	for _, s := range steps {
+		if s[1] != vetBaselineCmd {
+			continue
+		}
+		dir := filepath.Join(u.Project.Dir, s[0])
+		if r.DryRun {
+			r.Note("record go vet findings in %s before the update", dirOrDot(s[0]))
+			continue
+		}
+		if before[s[0]], err = vetFindings(u.Project.Dir, dir, r.Env); err != nil {
+			return nil, err
+		}
+	}
+	return before, nil
+}
+
+// vetCompare runs go vet in dir after the update and fails only on findings
+// missing from before. The rest print as a warning.
+func vetCompare(u *Unit, r *Runner, dir string, before map[string]bool) error {
+	where := ""
+	if dir != "" && dir != "." {
+		where = "(" + dir + ") "
+	}
+	fmt.Fprintf(r.Out, "  %s$ go vet -json ./... (fails only on findings the update adds)\n", where)
+	if r.DryRun {
+		return nil
+	}
+	after, err := vetFindings(u.Project.Dir, filepath.Join(u.Project.Dir, dir), r.Env)
+	if err != nil {
+		return err
+	}
+	added, old := vetNew(before, after)
+	if len(old) > 0 {
+		r.Note("warning: %s: %s from before the update, not blocking:\n  #   %s", u.Name, plural(len(old), "go vet finding", "go vet findings"), strings.Join(old, "\n  #   "))
+	}
+	if len(added) > 0 {
+		return fmt.Errorf("go vet in %s: the update adds %s:\n  %s", CompactPath(filepath.Join(u.Project.Dir, dir)), plural(len(added), "finding", "findings"), strings.Join(added, "\n  "))
+	}
+	return nil
 }
 
 // waitAvailable polls until every target version resolves: go list -m for
@@ -548,6 +629,12 @@ type ReleaseOptions struct {
 	// PR lands the release commits through a pull request before the tags
 	// go out; see PROptions. The repo's pr: setting turns it on too.
 	PR *PROptions
+	// OTP is a one-time code passed to each npm publish as --otp. It
+	// overrides the manifest's npm_otp_cmd.
+	OTP string
+	// Resume finishes a release whose tags are already on origin; see
+	// Graph.Resume.
+	Resume bool
 }
 
 // ReleasePlan is what Release will tag.
@@ -762,6 +849,9 @@ func (g *Graph) releaseNative(u *Unit, r *Runner, rp *ReleasePlan, notes string,
 				return errors.New(n.PolicyErr)
 			}
 		}
+		if err := checkNpmLogin(p, r, rp.Npm); err != nil {
+			return err
+		}
 	}
 
 	// Fail before writing anything when a tagged module replaces something
@@ -960,7 +1050,8 @@ func (g *Graph) releaseNative(u *Unit, r *Runner, rp *ReleasePlan, notes string,
 	for i, t := range rp.Tags {
 		cmd := fmt.Sprintf("%s %s -m %s", gitTag(p), t, t)
 		if i == 0 && notes != "" {
-			cmd = fmt.Sprintf("%s %s -F %s", gitTag(p), t, shellQuote(notes))
+			// Without verbatim, git drops markdown headings as comments.
+			cmd = fmt.Sprintf("%s %s --cleanup=verbatim -F %s", gitTag(p), t, shellQuote(notes))
 		}
 		if err := r.Step(p.Dir, cmd); err != nil {
 			return err
@@ -1003,11 +1094,24 @@ func (g *Graph) releaseNative(u *Unit, r *Runner, rp *ReleasePlan, notes string,
 		return err
 	}
 
+	return g.publishSteps(u, r, rp, notes, opts)
+}
+
+// publishSteps runs the release steps after the push: the npm publish, the
+// proxy wait, the forge release and the post_release hooks. A resume runs
+// them too, so with opts.Resume it skips a package npm already serves; the
+// proxy wait and the forge release do nothing when their work is done.
+func (g *Graph) publishSteps(u *Unit, r *Runner, rp *ReleasePlan, notes string, opts ReleaseOptions) error {
+	p, v, c := u.Project, rp.Version, u.Config
 	// 8. publish to npm
 	switch u.NpmPublish() {
 	case "direct":
 		for _, n := range npmOrder(rp.Npm) {
-			if err := r.Step(filepath.Join(p.Dir, n.Dir), npmPublishCmd(n.Manager, u.Config.Publish.NpmProvenance)); err != nil {
+			if opts.Resume && npmHasVersion(n.Name, v) {
+				r.Note("%s@%s is already on npm", n.Name, strings.TrimPrefix(v, "v"))
+				continue
+			}
+			if err := r.Step(filepath.Join(p.Dir, n.Dir), npmPublishCmd(n.Manager, c.Publish.NpmProvenance)+g.otpFlag(opts)); err != nil {
 				return err
 			}
 		}
@@ -1165,7 +1269,7 @@ func (g *Graph) releaseMake(u *Unit, r *Runner, v, notes string, opts ReleaseOpt
 	} else {
 		cmd := fmt.Sprintf("git tag -a %s -m %s", v, v)
 		if notes != "" {
-			cmd = fmt.Sprintf("git tag -a %s -F %s", v, shellQuote(notes))
+			cmd = fmt.Sprintf("git tag -a %s --cleanup=verbatim -F %s", v, shellQuote(notes))
 		}
 		if err := r.Step(p.Dir, cmd); err != nil {
 			return nil, err

@@ -283,8 +283,8 @@ func TestUpdateAppliesSecurityFixes(t *testing.T) {
 	out := &bytes.Buffer{}
 	subject, err := g.Update(svc, &Runner{DryRun: true, Out: out}, UpdateOptions{Security: fixes})
 	must(t, err)
-	inOrder(t, out.String(), "$ go get golang.org/x/text@v0.3.8", "$ go get toolchain@go1.27.3", "$ go mod tidy",
-		"$ npm audit fix --omit=dev", "$ go vet ./...", "$ go test ./...", "git commit")
+	inOrder(t, out.String(), "# record go vet findings in . before the update", "$ go get golang.org/x/text@v0.3.8", "$ go get toolchain@go1.27.3", "$ go mod tidy",
+		"$ npm audit fix --omit=dev", "$ go vet -json ./...", "$ go test -vet=off ./...", "git commit")
 	if want := "deps: fix GHSA-35jh-r3h4-6jhm, GO-2021-0113, GO-2022-1059, 1 more"; subject != want {
 		t.Errorf("subject = %q, want %q", subject, want)
 	}

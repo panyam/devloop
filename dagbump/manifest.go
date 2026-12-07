@@ -39,8 +39,12 @@ type Manifest struct {
 	// Freeze lists units that apply and release refuse until a date.
 	Freeze []Freeze `yaml:"freeze,omitempty"`
 	// Hosts holds credentials per git host, keyed by host name.
-	Hosts    map[string]HostConfig `yaml:"hosts,omitempty"`
-	Projects []*ProjectSpec        `yaml:"projects"`
+	Hosts map[string]HostConfig `yaml:"hosts,omitempty"`
+	// NpmOtpCmd is a shell command that prints a one-time code for npm
+	// 2FA. Each direct npm publish runs it, so a code is fresh at every
+	// release of a long apply.
+	NpmOtpCmd string         `yaml:"npm_otp_cmd,omitempty"`
+	Projects  []*ProjectSpec `yaml:"projects"`
 
 	path   string
 	exists bool
