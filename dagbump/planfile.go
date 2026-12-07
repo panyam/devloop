@@ -294,6 +294,8 @@ type ApplyOptions struct {
 	IgnoreWindow bool
 	// Now is the clock for windows and freezes; nil means time.Now.
 	Now func() time.Time
+	// OTP is passed to each release; see ReleaseOptions.
+	OTP string
 }
 
 // Apply runs the plan file unit by unit in wave order: dependency updates,
@@ -314,6 +316,9 @@ func Apply(m *Manifest, pf *PlanFile, opts ApplyOptions) error {
 			return nil
 		}
 		return pf.Save("")
+	}
+	if err := checkPlanNpmLogin(m, pf, opts); err != nil {
+		return err
 	}
 	for _, pu := range pf.Units {
 		if pu.Skip || pu.Status == "done" || pu.Action == "none" {
@@ -366,6 +371,17 @@ func applyUnit(m *Manifest, pu *PlanUnit, opts ApplyOptions, save func() error) 
 	p := u.Project
 	if err := Preflight(p, false); err != nil {
 		return err
+	}
+	if resumable(u, pu) {
+		fmt.Fprintf(opts.Out, "  # %s %s is on origin; resuming its release\n", u.Name, pu.Version)
+		rp, err := g.Resume(u, r, ReleaseOptions{Version: pu.Version, ProxyWait: opts.ProxyWait, OTP: opts.OTP})
+		if err != nil {
+			return err
+		}
+		if !opts.DryRun {
+			pu.Status, pu.Released, pu.Tags = "done", rp.Version, rp.Tags
+		}
+		return nil
 	}
 	head, err := headOf(p)
 	if err != nil {
@@ -434,12 +450,50 @@ func applyUnit(m *Manifest, pu *PlanUnit, opts ApplyOptions, save func() error) 
 	}
 	notesFile.Close()
 	rp, err := g.Release(u, r, ReleaseOptions{Version: pu.Version, Notes: notesFile.Name(), Only: pu.Only,
-		AllowLagging: opts.DryRun, Force: opts.DryRun, ProxyWait: opts.ProxyWait, PR: opts.PR})
+		AllowLagging: opts.DryRun, Force: opts.DryRun, ProxyWait: opts.ProxyWait, PR: opts.PR, OTP: opts.OTP})
 	if err != nil {
 		return err
 	}
 	if !opts.DryRun {
 		pu.Status, pu.Released, pu.Tags = "done", rp.Version, rp.Tags
+	}
+	return nil
+}
+
+// resumable reports whether a failed release unit already pushed its tag,
+// so apply finishes it with Resume instead of refusing the moved repo.
+func resumable(u *Unit, pu *PlanUnit) bool {
+	if pu.Action != "release" || pu.Status != "failed" || pu.Version == "" {
+		return false
+	}
+	rp, err := resumePlan(u, pu.Version)
+	if err != nil {
+		return false
+	}
+	out, err := git(u.Project.Dir, "ls-remote", "--tags", "origin", "refs/tags/"+rp.Tags[0])
+	return err == nil && out != ""
+}
+
+// checkPlanNpmLogin checks the npm login for every release in the plan
+// that publishes to npm itself, before the first unit runs, so a missing
+// login stops apply before any tag goes out (issue 77).
+func checkPlanNpmLogin(m *Manifest, pf *PlanFile, opts ApplyOptions) error {
+	g, err := BuildGraph(m)
+	if err != nil {
+		return err
+	}
+	r := &Runner{DryRun: opts.DryRun, Out: opts.Out}
+	for _, pu := range pf.Units {
+		if pu.Skip || pu.Status == "done" || pu.Action != "release" {
+			continue
+		}
+		u, err := g.Get(pu.Unit)
+		if err != nil || u.NpmPublish() != "direct" || len(u.PublicNpm()) == 0 {
+			continue
+		}
+		if err := checkNpmLogin(u.Project, r, u.PublicNpm()); err != nil {
+			return err
+		}
 	}
 	return nil
 }

@@ -58,6 +58,14 @@ describe the wrong change set. Before each unit it reloads the graph, so each un
 pushed by the units before it. After each unit it writes `status`, `released`, `tags` and
 `error` back into the file. A rerun skips the units marked done.
 
+A release can fail after its tags are pushed, for example when `npm publish` fails. The repo has
+moved, but the rerun doesn't refuse it. When a `failed` unit's tag at the planned version is on
+origin, `apply` resumes the release with `release --resume` (see [Release steps](#release-steps))
+and marks the unit done (issue 76).
+
+Before the first unit, `apply` checks the npm login of every release that publishes to npm
+itself; see [npm login](#npm-login).
+
 When a repo moves mid-cascade, write a fresh plan and keep the work in the old one:
 
 ```
@@ -235,6 +243,27 @@ dagbump runs git, gh, go and npm as you would, so each one finds its credentials
   the wait at once.
 - **npm** `view` and `publish` read `.npmrc`: scoped registries, `registry=` and `_authToken`.
 
+#### npm login
+
+npm answers an unauthenticated publish of a new package with `404 Not Found`, which doesn't
+mention auth. The publish runs after the tags are pushed, so `release` runs `npm whoami` (or
+`pnpm whoami` for a pnpm package) before it writes anything, and `apply` runs it for every npm
+release before its first unit. An error or an empty answer stops the run (issue 77).
+
+pnpm reads registry auth from its own global config before `~/.npmrc`. On macOS that file is
+`~/Library/Preferences/pnpm/config.yaml`, under `_auth`. When it holds a stale token, `npm
+whoami` works and `pnpm whoami` fails with 401. Run `pnpm login`, or delete the `_auth` entry
+so pnpm falls back to `~/.npmrc`.
+
+An npm account with 2FA needs a one-time code on every publish. `release --otp 123456` and
+`apply --otp 123456` pass one code to each publish, but a code expires in about 30 seconds.
+For a longer run, give the manifest a command that prints a fresh code. dagbump runs it at each
+publish:
+
+```yaml
+npm_otp_cmd: op item get npm --otp
+```
+
 ### Tools
 
 Each npm package gets one tool, npm, pnpm or yarn, chosen in this order:
@@ -330,6 +359,7 @@ units:
 | `notes.changelog`, `notes.file` | Where notes land. Default: `CHANGELOG.md` if present, `docs/releases/{V}.md` if that folder exists. `none` turns one off |
 | `hooks.pre_tag`, `post_tag`, `post_release` | Shell commands run in the repo root with `V` and `NOTES` set |
 | `check` | Runs once after a dependency update, in place of the default check step. See [The check step](#the-check-step) |
+| `vet` | How `go vet` gates a dependency update: `baseline` (default) fails only on findings the update adds, `strict` fails on any finding, `off` skips vet. See [The check step](#the-check-step) |
 | `pr`, `pr_timeout` | `pr: true` runs this repo in PR mode on every `apply`, `release` and `update --push`; see [PR mode](#pr-mode). `pr_timeout` bounds the wait for checks. Default 30m |
 | `tools.npm` | Top level only. This repo's npm tool: `npm`, `pnpm` or `yarn`. Overrides detection and the manifest's enforced choice |
 | `kind`, `ignore_commits` | Top level only. Same meaning as in the manifest |
@@ -395,10 +425,11 @@ module of the unit that requires it. The unit's other modules keep their version
 | `status [--markdown] [--fetch] [--post owner/repo[#N]]` | What needs attention: libraries with unreleased commits, units lagging a dependency, clone warnings (including clones behind origin), and what `plan --changed` would release. `--markdown` prints it for a GitHub issue. `--fetch` fetches every clone first. `--post` writes the report to an issue; see [Status report](#status-report) |
 | `plan <seeds> \| --changed \| --vuln [--exclude x] [--write] [--carry old]` | The seeds plus everything downstream, in waves, with an action each. A project name seeds all its units. `--write` saves `dagbump.plan` |
 | `notes [plan] --agent cmd` | Fill bump and notes in the plan file through an agent |
-| `apply [plan] [--dry-run \| --yes] [--proxy-wait 10m] [--check-level test\|build] [--max-releases N] [--ignore-window]` | Check the plan file, then run it wave by wave |
+| `apply [plan] [--dry-run \| --yes] [--proxy-wait 10m] [--check-level test\|build] [--max-releases N] [--ignore-window] [--otp code]` | Check the plan file, then run it wave by wave |
 | `context <name>` | Commits, merges, diffstat and pending updates since the last tag, for writing notes |
 | `update [name] [--push] [--wait 10m] [--check-level test\|build]` | Move deps on other units to their latest tags, tidy, check, commit. Waits for CI-published versions to appear |
-| `release [name] --version vX \| --bump b [--notes f] [--only dirs]` | Tag, push, publish |
+| `release [name] --version vX \| --bump b [--notes f] [--only dirs] [--otp code]` | Tag, push, publish |
+| `release [name] --resume [--version vX]` | Finish a release whose tags are already on origin. See [Release steps](#release-steps) |
 
 Every command takes `--json`, and `update` and `release` take `--dry-run`. `init`, `context`,
 `update` and `release` default to the repo holding the current folder, so a Makefile can call
@@ -464,9 +495,16 @@ edit: the Go requires, `go mod tidy`, and the npm adds. So it sees the new versi
 
 | Level | Go module that changed | npm package that changed |
 |---|---|---|
-| `test` (default) | `go vet ./...`, then `go test ./...` | its `build` script, then its `test` script |
+| `test` (default) | `go vet ./...`, then `go test -vet=off ./...` | its `build` script, then its `test` script |
 | `build` | `go build ./...` | its `build` script |
 
+- By default vet fails only on findings the update adds. Before the first edit, dagbump records
+  `go vet -json ./...` findings in each Go folder it will change. After the edits it runs vet
+  again and fails on findings missing from that first run. Older findings print as a warning on
+  the unit. A finding matches on its file, check and message, and its line number doesn't
+  count. `go test` runs with `-vet=off`, since its own subset of vet would fail on the old
+  findings. `vet: strict` in `.dagbump.yaml` goes back to plain `go vet ./...` and `go test
+  ./...`, and `vet: off` skips vet (issue 75).
 - npm scripts run through the package's tool, such as `pnpm run build`. A package without the
   script skips it. So does the placeholder test script that `npm init` writes.
 - The check runs with `CI=true`, so test runners like vitest and jest run once instead of
@@ -508,6 +546,15 @@ dependency lags, or when nothing is unreleased. With a `.dagbump.yaml` it runs t
 10. Create the forge release (`gh release create`, or `glab release create` on GitLab), then the `post_release` hooks. The release comes after the proxy
     wait, so a workflow on `release: published` starts once every module serves. When the wait
     times out, dagbump still creates the release and then reports the error.
+
+Steps 8 to 10 are the only ones that run after the push. When one fails, `release --resume`
+finishes the release. It reads everything from git, so it needs no plan file. The version is
+`--version` or the unit's latest tag. The tags are the unit's tags at that version. The npm
+packages are those whose package.json at the tag holds the version. The notes come from the
+marker tag's annotation. dagbump writes that annotation with `--cleanup=verbatim`, so markdown
+headings survive. Resume refuses unless the marker tag is on origin and origin's default branch
+contains it. It then runs steps 8 to 10. It skips a package npm already serves, the proxy wait
+returns at once for a served module, and an existing GitHub release is left alone.
 
 A repo whose tag CI fetches its own modules through the proxy, such as a vulncheck of each
 module, can run on the release event to stay out of the race:

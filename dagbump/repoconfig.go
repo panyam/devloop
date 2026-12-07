@@ -101,6 +101,10 @@ type UnitConfig struct {
 	Hooks         HooksConfig   `yaml:"hooks,omitempty"`
 	// Check runs after a dependency update instead of `go build ./...`.
 	Check string `yaml:"check,omitempty"`
+	// Vet says how go vet gates a dependency update: baseline (default;
+	// only findings the update adds fail it), strict (any finding fails
+	// it) or off.
+	Vet string `yaml:"vet,omitempty"`
 }
 
 // PublishConfig says how releases reach their registries.
@@ -204,6 +208,11 @@ func (c *RepoConfig) validate(name string) error {
 		case "", "direct", "ci", "none":
 		default:
 			return fmt.Errorf("%s: publish.npm %q must be direct, ci or none", name, u.Publish.Npm)
+		}
+		switch u.Vet {
+		case "", "baseline", "strict", "off":
+		default:
+			return fmt.Errorf("%s: vet %q must be baseline, strict or off", name, u.Vet)
 		}
 	}
 	return nil
