@@ -8,6 +8,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -35,7 +36,7 @@ func Preflight(p *Project, pull bool) error {
 	if !pull {
 		return nil
 	}
-	if _, err := git(p.Dir, "fetch", "--tags", "origin"); err != nil {
+	if err := fetchTags(p.Dir); err != nil {
 		return err
 	}
 	behind, err := git(p.Dir, "rev-list", "--count", "HEAD..origin/"+p.DefaultBranch)
@@ -54,9 +55,62 @@ func (g *Graph) FetchTags(u *Unit) {
 	for _, e := range g.Deps[u] {
 		if p := e.To.Project; !seen[p] && p.LoadErr == nil {
 			seen[p] = true
-			_, _ = git(p.Dir, "fetch", "--tags", "--quiet", "origin")
+			_ = fetchTags(p.Dir)
 		}
 	}
+}
+
+// untrackedFiles lists the files in dir that git neither tracks nor ignores.
+func untrackedFiles(dir string, dryRun bool) map[string]bool {
+	files := map[string]bool{}
+	if dryRun {
+		return files
+	}
+	out, err := git(dir, "ls-files", "--others", "--exclude-standard", "-z")
+	if err != nil {
+		return files
+	}
+	for _, f := range strings.Split(out, "\x00") {
+		if f != "" {
+			files[f] = true
+		}
+	}
+	return files
+}
+
+// clobberRe matches the line git prints for a tag it refused to move.
+var clobberRe = regexp.MustCompile(`\[rejected\]\s+(\S+)\s+->\s+\S+\s+\(would clobber existing tag\)`)
+
+// fetchTags fetches origin's tags into dir. git refuses to move a local tag
+// that origin has moved, such as a rolling "latest" that CI repoints on every
+// push (megh), and exits 1. Such a tag is taken from origin. A version tag
+// that differs from origin's is an error, since one of the two releases is
+// wrong.
+func fetchTags(dir string) error {
+	_, err := run(dir, []string{"LC_ALL=C"}, "git", "fetch", "--tags", "origin")
+	if err == nil {
+		return nil
+	}
+	var moved, versions []string
+	for _, m := range clobberRe.FindAllStringSubmatch(err.Error(), -1) {
+		moved = append(moved, m[1])
+		if semver.IsValid(path.Base(m[1])) {
+			versions = append(versions, m[1])
+		}
+	}
+	if len(versions) > 0 {
+		return fmt.Errorf("tag(s) %s in %s point elsewhere on origin; check which is right before releasing", strings.Join(versions, ", "), CompactPath(dir))
+	}
+	if len(moved) == 0 {
+		return err
+	}
+	for _, t := range moved {
+		if _, err := git(dir, "fetch", "origin", "+refs/tags/"+t+":refs/tags/"+t); err != nil {
+			return err
+		}
+	}
+	_, err = run(dir, []string{"LC_ALL=C"}, "git", "fetch", "--tags", "origin")
+	return err
 }
 
 // Context is what a release-notes writer needs about a unit.
@@ -201,6 +255,7 @@ func (g *Graph) Update(u *Unit, r *Runner, opts UpdateOptions) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	untrackedBefore := untrackedFiles(p.Dir, r.DryRun)
 	touched := map[string]bool{}
 	var npmCmds [][2]string // dir, command
 	bumped := map[string]map[string]bool{}
@@ -327,6 +382,14 @@ func (g *Graph) Update(u *Unit, r *Runner, opts UpdateOptions) (string, error) {
 	if opts.NoCommit {
 		return subject, nil
 	}
+	// A build in the check can write new files, such as content-hashed bundle
+	// chunks that the changed files import (chakra issue 511).
+	for f := range untrackedFiles(p.Dir, r.DryRun) {
+		if !untrackedBefore[f] && !slices.Contains(added, f) {
+			added = append(added, f)
+		}
+	}
+	sort.Strings(added)
 	add := "git add -u"
 	for _, f := range added {
 		add += " && git add -- " + shellQuote(f)

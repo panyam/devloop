@@ -397,7 +397,7 @@ func applyUnit(m *Manifest, pu *PlanUnit, opts ApplyOptions, save func() error) 
 		}
 	}
 	if !opts.DryRun {
-		if _, err := git(p.Dir, "fetch", "--tags", "--quiet", "origin"); err != nil {
+		if err := fetchTags(p.Dir); err != nil {
 			return err
 		}
 		if n, err := git(p.Dir, "rev-list", "--count", "HEAD..origin/"+p.DefaultBranch); err == nil && n != "0" {

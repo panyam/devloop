@@ -50,8 +50,9 @@ config change.
   built with an older Go fails to load a newer standard library. A folder that fails to scan goes
   into the plan's `not_scanned` list, and the scan goes on (issue 53).
 - pnpm security fixes are overrides dagbump writes (`writePnpmOverrides`), not `pnpm audit
-  --fix`, which overrides every advisory, across majors. `Update` commits with `git add -u`, so
-  a file a step creates needs its own `git add` (issue 55).
+  --fix`, which overrides every advisory, across majors. `Update` commits with `git add -u` plus
+  the files that were untracked only after the check, such as a build's new bundle chunks
+  (issue 55, chakra issue 511).
 - A project whose `.dagbump.yaml` fails to load has no units. `Get` and `SeedsFor` return its
   `LoadErr`, so `release` and `plan` name the config error (issue 39).
 - `extends` presets merge as YAML nodes in `loadConfigNode`, before `RepoConfig` is decoded, so
@@ -59,6 +60,8 @@ config change.
   (issue 38).
 - Commits since a tag come from `logSince`, which appends `ignore_paths` as git exclude
   pathspecs. New code that counts unreleased commits should call it (issue 69).
+- Tag fetches go through `fetchTags`. It takes a moved non-version tag from origin, such as
+  megh's rolling `latest`, and refuses a version tag that differs from origin's.
 - gh and glab calls go through `Forge` (`forge.go`, `forge_gitlab.go`). Run a new forge CLI call
   with `forgeStep` or `forgeRun`, so a host's `token_cmd` and `GLAB_NO_PROMPT` reach it (issues
   42, 43).
