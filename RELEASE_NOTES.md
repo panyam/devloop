@@ -1,5 +1,25 @@
 # Devloop Release Notes
 
+## [v0.6.0] - 2026-12-08
+
+This release makes a dagbump cascade survive three failures from the 2026-12-06 run: old go vet findings, an npm publish that failed after the push, and a stale pnpm login.
+
+### Added
+
+- `dagbump release <unit> --resume` finishes a release whose tags are already on origin. It reads the tags, packages and notes from git, skips a package npm already serves, then waits for the proxy and creates the GitHub release (issue 76, PR 78).
+- `apply` resumes a `failed` unit whose planned tag is on origin, where it used to refuse the moved repo (issue 76, PR 78).
+- `release` runs `npm whoami` or `pnpm whoami` before it writes anything, and `apply` runs it for every npm release before its first unit. The error names pnpm's own auth config, which shadows `~/.npmrc` (issue 77, PR 78).
+- `--otp` and the manifest's `npm_otp_cmd` pass a one-time code to each npm publish (issue 77, PR 78).
+- A `vet:` field in `.dagbump.yaml` picks the vet mode: `baseline` (the default), `strict` or `off` (issue 75, PR 78).
+
+### Changed
+
+- A Go dependency update fails only on go vet findings it adds. Findings from before the update print as a warning. In this mode `go test` runs with `-vet=off`. Set `vet: strict` to keep the old behaviour (issue 75, PR 78).
+
+### Fixed
+
+- Tags that carry notes keep their markdown headings. git dropped lines such as `### Changed` as comments, and the v0.5.1 tag lost both of its headings (PR 78).
+
 ## [v0.5.1] - 2026-12-05
 
 This release fixes two problems from forgemirror's first nights. New GitLab mirrors could get a dependabot branch as their default, and the nightly launchd job ran during a sleeping Mac's brief dark wake with no network.
