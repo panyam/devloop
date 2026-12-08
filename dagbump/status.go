@@ -206,7 +206,7 @@ func FetchAll(m *Manifest) {
 		if spec.Skip {
 			continue
 		}
-		_, _ = git(ExpandPath(spec.Path), "fetch", "--tags", "--quiet", "origin")
+		_ = fetchTags(ExpandPath(spec.Path))
 	}
 }
 

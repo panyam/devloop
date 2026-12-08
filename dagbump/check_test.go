@@ -200,3 +200,25 @@ func TestVetConfigValidates(t *testing.T) {
 		t.Errorf("err = %v", err)
 	}
 }
+
+func TestUpdateCommitsFilesTheCheckCreates(t *testing.T) {
+	m, _, base, mid := applyFixture(t)
+	must(t, os.WriteFile(filepath.Join(mid, RepoConfigFile), []byte("check: mkdir -p static && echo x > static/chunk-NEW.js\n"), 0o644))
+	sh(t, mid, "git add -A && git commit -q -m config")
+	must(t, os.WriteFile(filepath.Join(mid, "scratch.txt"), []byte("mine\n"), 0o644))
+	sh(t, base, "git tag v0.2.0")
+	g, err := BuildGraph(m)
+	must(t, err)
+	u, _ := g.Get("mid")
+	out := &bytes.Buffer{}
+	if _, err := g.Update(u, &Runner{Out: out}, UpdateOptions{}); err != nil {
+		t.Fatalf("update: %v\n%s", err, out)
+	}
+	files := gitOut(t, mid, "show", "--name-only", "--format=", "HEAD")
+	if !strings.Contains(files, "static/chunk-NEW.js") {
+		t.Errorf("update commit leaves out the file the check wrote:\n%s", files)
+	}
+	if strings.Contains(files, "scratch.txt") {
+		t.Errorf("update commit took an untracked file from before the update:\n%s", files)
+	}
+}
