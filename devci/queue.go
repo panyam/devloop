@@ -85,6 +85,7 @@ type Queue struct {
 	nextID int
 	cancel map[int]context.CancelFunc // running and waiting jobs
 	wg     sync.WaitGroup
+	base   context.Context // Start's, which jobs enqueued over HTTP run under
 }
 
 // New makes a queue and loads the jobs from Root's state.json. Call Start to run them.
@@ -114,6 +115,9 @@ func New(opts Options, gh GitHub) (*Queue, error) {
 
 // Start runs the workers, and starts again every job a previous daemon left unfinished.
 func (q *Queue) Start(ctx context.Context) {
+	q.mu.Lock()
+	q.base = ctx
+	q.mu.Unlock()
 	for range q.opts.Workers {
 		q.wg.Add(1)
 		go q.worker(ctx)
@@ -130,6 +134,15 @@ func (q *Queue) Start(ctx context.Context) {
 	for _, j := range again {
 		q.land(ctx, j)
 	}
+}
+
+func (q *Queue) ctx() context.Context {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.base == nil {
+		return context.Background()
+	}
+	return q.base
 }
 
 // Wait blocks until the workers stop, after ctx passed to Start is done.

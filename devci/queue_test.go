@@ -83,7 +83,7 @@ func newFixture(t *testing.T) *fixture {
 	run(t, f.clone, "git", "push", "-q", "origin", "main")
 	run(t, f.clone, "git", "remote", "set-head", "origin", "main")
 	f.runner = filepath.Join(base, "local-ci.sh")
-	script := fmt.Sprintf("#!/bin/sh\necho \"$PWD $* $(git rev-parse HEAD)\" >>%s\n[ -f sleep ] && sleep \"$(cat sleep)\"\nexit \"$(cat code)\"\n", f.record)
+	script := fmt.Sprintf("#!/bin/sh\necho \"fake local-ci $*\"\necho \"$PWD $* $(git rev-parse HEAD)\" >>%s\n[ -f sleep ] && sleep \"$(cat sleep)\"\nexit \"$(cat code)\"\n", f.record)
 	if err := os.WriteFile(f.runner, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
