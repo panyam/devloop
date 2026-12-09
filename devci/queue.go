@@ -1,0 +1,389 @@
+// Package serve runs local-ci in the background (panyam/ci-actions#39). The pre-push hook hands
+// it a pushed commit and returns. The queue waits for GitHub to have the commit, posts a pending
+// ci/local status, and runs the hook's own local-ci.sh in a detached worktree of the clone that
+// pushed. local-ci.sh posts the final status, the report and the PR comment as it does inline.
+package serve
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+)
+
+// Job states. Queued, Waiting and Running are unfinished, and a restart runs them again.
+const (
+	Waiting    = "waiting" // for GitHub to have the commit
+	Queued     = "queued"  // for a free worker
+	Running    = "running"
+	Passed     = "passed"
+	Failed     = "failed"
+	Superseded = "superseded" // a newer push to the same branch replaced it
+	Errored    = "error"      // it couldn't run; Err says why
+)
+
+// Context is the commit status context the queue posts, the same one local-ci.sh posts.
+const Context = "ci/local"
+
+// Request is what the pre-push hook sends for one pushed commit.
+type Request struct {
+	Dir    string `json:"dir"`    // the clone that pushed, which has the commit
+	Repo   string `json:"repo"`   // owner/repo on GitHub
+	SHA    string `json:"sha"`    // the full commit hash
+	Branch string `json:"branch"` // the branch pushed, empty for none
+	Runner string `json:"runner"` // the hook's local-ci.sh, so a run uses the repo's pinned ci-actions
+}
+
+// Job is one commit's run.
+type Job struct {
+	Request
+	ID           int       `json:"id"`
+	State        string    `json:"state"`
+	Err          string    `json:"err,omitempty"`
+	Log          string    `json:"log"`
+	Enqueued     time.Time `json:"enqueued"`
+	Started      time.Time `json:"started,omitzero"`
+	Finished     time.Time `json:"finished,omitzero"`
+	SupersededBy string    `json:"superseded_by,omitempty"`
+}
+
+// Done reports whether the job has finished, one way or another.
+func (j *Job) Done() bool {
+	return j.State != Waiting && j.State != Queued && j.State != Running
+}
+
+// GitHub is the part of GitHub the queue talks to. GH implements it with the gh CLI.
+type GitHub interface {
+	// HasCommit reports whether repo has sha, which it won't until the push lands.
+	HasCommit(repo, sha string) bool
+	// Status posts a commit status under Context.
+	Status(repo, sha, state, description string) error
+}
+
+// Options configure a Queue. Zero values take the defaults.
+type Options struct {
+	Root     string        // holds state.json, logs/ and wt/; required
+	Workers  int           // runs at once; default 3
+	LandWait time.Duration // how long a commit may take to reach GitHub; default 10m
+	Poll     time.Duration // how often to ask GitHub for it; default 5s
+	Host     string        // named in status descriptions; default the hostname
+}
+
+// Queue holds the jobs and runs them.
+type Queue struct {
+	opts   Options
+	gh     GitHub
+	ready  chan *Job
+	mu     sync.Mutex
+	jobs   []*Job
+	nextID int
+	cancel map[int]context.CancelFunc // running and waiting jobs
+	wg     sync.WaitGroup
+}
+
+// New makes a queue and loads the jobs from Root's state.json. Call Start to run them.
+func New(opts Options, gh GitHub) (*Queue, error) {
+	if opts.Root == "" {
+		return nil, errors.New("serve: Options.Root is required")
+	}
+	if opts.Workers <= 0 {
+		opts.Workers = 3
+	}
+	if opts.LandWait <= 0 {
+		opts.LandWait = 10 * time.Minute
+	}
+	if opts.Poll <= 0 {
+		opts.Poll = 5 * time.Second
+	}
+	if opts.Host == "" {
+		opts.Host, _ = os.Hostname()
+		opts.Host, _, _ = strings.Cut(opts.Host, ".")
+	}
+	q := &Queue{opts: opts, gh: gh, ready: make(chan *Job, 1024), cancel: map[int]context.CancelFunc{}}
+	if err := q.load(); err != nil {
+		return nil, err
+	}
+	return q, nil
+}
+
+// Start runs the workers, and starts again every job a previous daemon left unfinished.
+func (q *Queue) Start(ctx context.Context) {
+	for range q.opts.Workers {
+		q.wg.Add(1)
+		go q.worker(ctx)
+	}
+	q.mu.Lock()
+	var again []*Job
+	for _, j := range q.jobs {
+		if !j.Done() {
+			j.State, j.Started = Waiting, time.Time{}
+			again = append(again, j)
+		}
+	}
+	q.mu.Unlock()
+	for _, j := range again {
+		q.land(ctx, j)
+	}
+}
+
+// Wait blocks until the workers stop, after ctx passed to Start is done.
+func (q *Queue) Wait() { q.wg.Wait() }
+
+// Enqueue adds a run for req. Unfinished runs of the same repo and branch are superseded,
+// unless the branch is the clone's default branch, where every merge commit needs a status.
+func (q *Queue) Enqueue(ctx context.Context, req Request) (*Job, error) {
+	if req.Dir == "" || req.Repo == "" || req.SHA == "" || req.Runner == "" {
+		return nil, errors.New("dir, repo, sha and runner are required")
+	}
+	q.mu.Lock()
+	q.nextID++
+	j := &Job{Request: req, ID: q.nextID, State: Waiting, Enqueued: time.Now()}
+	j.Log = filepath.Join(q.opts.Root, "logs", strings.ReplaceAll(req.Repo, "/", "_"), fmt.Sprintf("%d-%s.log", j.ID, short(req.SHA)))
+	var old []*Job
+	if req.Branch != "" && req.Branch != defaultBranch(req.Dir) {
+		for _, o := range q.jobs {
+			if !o.Done() && o.Repo == req.Repo && o.Branch == req.Branch && o.SHA != req.SHA {
+				o.State, o.SupersededBy, o.Finished = Superseded, req.SHA, time.Now()
+				if c := q.cancel[o.ID]; c != nil {
+					c()
+					delete(q.cancel, o.ID)
+				}
+				old = append(old, o)
+			}
+		}
+	}
+	q.jobs = append(q.jobs, j)
+	q.saveLocked()
+	q.mu.Unlock()
+	for _, o := range old {
+		q.post(o, "error", "superseded by "+short(req.SHA))
+	}
+	q.land(ctx, j)
+	return j, nil
+}
+
+// Jobs returns a copy of every job, newest first.
+func (q *Queue) Jobs() []Job {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	out := make([]Job, 0, len(q.jobs))
+	for i := len(q.jobs) - 1; i >= 0; i-- {
+		out = append(out, *q.jobs[i])
+	}
+	return out
+}
+
+// Job returns a copy of the job with id.
+func (q *Queue) Job(id int) (Job, bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	for _, j := range q.jobs {
+		if j.ID == id {
+			return *j, true
+		}
+	}
+	return Job{}, false
+}
+
+// land waits in the background for GitHub to have the commit, posts pending, and queues the job.
+// A pending status has to appear quickly: dagbump's PR wait treats a PR with no checks after a
+// minute as passing.
+func (q *Queue) land(ctx context.Context, j *Job) {
+	jctx, cancel := context.WithCancel(ctx)
+	q.mu.Lock()
+	q.cancel[j.ID] = cancel
+	q.mu.Unlock()
+	go func() {
+		deadline := time.Now().Add(q.opts.LandWait)
+		for !q.gh.HasCommit(j.Repo, j.SHA) {
+			if time.Now().After(deadline) {
+				q.finish(j, Errored, fmt.Sprintf("%s never reached %s", short(j.SHA), j.Repo))
+				return
+			}
+			select {
+			case <-jctx.Done():
+				return
+			case <-time.After(q.opts.Poll):
+			}
+		}
+		if !q.setState(j, Waiting, Queued) {
+			return
+		}
+		q.post(j, "pending", "queued on "+q.opts.Host)
+		q.ready <- j
+	}()
+}
+
+func (q *Queue) worker(ctx context.Context) {
+	defer q.wg.Done()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case j := <-q.ready:
+			q.run(ctx, j)
+		}
+	}
+}
+
+// run checks the commit out in a fresh worktree of the clone that pushed, and runs local-ci.sh
+// there. local-ci.sh posts the final status. Exit 2 means it couldn't start, and posts nothing,
+// so the queue posts the error.
+func (q *Queue) run(ctx context.Context, j *Job) {
+	q.mu.Lock()
+	if j.State != Queued {
+		q.mu.Unlock()
+		return
+	}
+	if c := q.cancel[j.ID]; c != nil {
+		c() // the land goroutine's, which is done
+	}
+	jctx, cancel := context.WithCancel(ctx)
+	q.cancel[j.ID] = cancel
+	j.State, j.Started = Running, time.Now()
+	q.saveLocked()
+	q.mu.Unlock()
+	defer cancel()
+
+	state, msg := q.execute(jctx, j)
+	switch {
+	case jctx.Err() != nil:
+		// Superseded, or the daemon is stopping. A stopping daemon leaves the job running in
+		// state.json, so the next start runs it again.
+	case state == Errored && msg != "":
+		q.finish(j, state, msg)
+		q.post(j, "error", "local-ci couldn't run on "+q.opts.Host)
+	default:
+		q.finish(j, state, msg)
+	}
+}
+
+// execute runs local-ci.sh for j in a worktree, and removes the worktree before it returns.
+func (q *Queue) execute(ctx context.Context, j *Job) (state, msg string) {
+	if err := os.MkdirAll(filepath.Dir(j.Log), 0o755); err != nil {
+		return Errored, err.Error()
+	}
+	logf, err := os.Create(j.Log)
+	if err != nil {
+		return Errored, err.Error()
+	}
+	defer logf.Close()
+
+	wt := filepath.Join(q.opts.Root, "wt", strings.ReplaceAll(j.Repo, "/", "_"), fmt.Sprintf("%d-%s", j.ID, short(j.SHA)))
+	_ = os.RemoveAll(wt)
+	if out, err := git(j.Dir, "worktree", "add", "-q", "--detach", wt, j.SHA); err != nil {
+		fmt.Fprintf(logf, "local-ci serve: couldn't add a worktree at %s: %s\n", j.SHA, out)
+		return Errored, "couldn't check out " + short(j.SHA) + ": " + strings.TrimSpace(out)
+	}
+	defer func() {
+		if out, err := git(j.Dir, "worktree", "remove", "--force", wt); err != nil {
+			fmt.Fprintf(logf, "local-ci serve: couldn't remove the worktree: %s\n", out)
+		}
+	}()
+
+	args := []string{"--sha", j.SHA}
+	if j.Branch != "" {
+		args = append(args, "--branch", j.Branch)
+	}
+	cmd := exec.CommandContext(ctx, j.Runner, args...)
+	cmd.Dir = wt
+	cmd.Stdout, cmd.Stderr = logf, logf
+	cmd.Env = cleanEnv()
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	// make starts children of its own. Kill the whole group, so a superseded run stops.
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM) }
+	cmd.WaitDelay = 10 * time.Second
+	err = cmd.Run()
+
+	var ee *exec.ExitError
+	switch {
+	case err == nil:
+		return Passed, ""
+	case errors.As(err, &ee) && ee.ExitCode() == 1:
+		return Failed, ""
+	case errors.As(err, &ee):
+		return Errored, fmt.Sprintf("local-ci couldn't run (exit %d); see %s", ee.ExitCode(), j.Log)
+	default:
+		return Errored, err.Error()
+	}
+}
+
+// setState moves j from one state to another, and reports whether it was in from.
+func (q *Queue) setState(j *Job, from, to string) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if j.State != from {
+		return false
+	}
+	j.State = to
+	q.saveLocked()
+	return true
+}
+
+// finish ends an unfinished job. A job already done, such as a superseded one, keeps its state.
+func (q *Queue) finish(j *Job, state, msg string) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if c := q.cancel[j.ID]; c != nil {
+		c()
+		delete(q.cancel, j.ID)
+	}
+	if j.Done() {
+		return
+	}
+	j.State, j.Err, j.Finished = state, msg, time.Now()
+	q.saveLocked()
+}
+
+func (q *Queue) post(j *Job, state, desc string) {
+	if err := q.gh.Status(j.Repo, j.SHA, state, desc); err != nil {
+		q.mu.Lock()
+		if j.Err == "" {
+			j.Err = "couldn't post " + state + ": " + err.Error()
+		}
+		q.mu.Unlock()
+	}
+}
+
+func git(dir string, args ...string) (string, error) {
+	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	cmd.Env = cleanEnv()
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+// defaultBranch reads the clone's origin/HEAD, empty when it isn't set.
+func defaultBranch(dir string) string {
+	out, err := git(dir, "symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD")
+	if err != nil {
+		return ""
+	}
+	return strings.TrimPrefix(strings.TrimSpace(out), "origin/")
+}
+
+// cleanEnv drops git's hook variables, which a daemon started from a hook could inherit.
+func cleanEnv() []string {
+	var env []string
+	for _, kv := range os.Environ() {
+		k, _, _ := strings.Cut(kv, "=")
+		switch k {
+		case "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_COMMON_DIR", "GIT_PREFIX":
+			continue
+		}
+		env = append(env, kv)
+	}
+	return env
+}
+
+func short(sha string) string {
+	if len(sha) > 12 {
+		return sha[:12]
+	}
+	return sha
+}

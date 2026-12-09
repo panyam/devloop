@@ -1,0 +1,293 @@
+package serve
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+type fakeGH struct {
+	mu       sync.Mutex
+	missing  map[string]bool // commits GitHub doesn't have yet
+	statuses []string        // "<sha12> <state> <description>"
+}
+
+func (f *fakeGH) HasCommit(_, sha string) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return !f.missing[sha]
+}
+
+func (f *fakeGH) Status(_, sha, state, desc string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.statuses = append(f.statuses, short(sha)+" "+state+" "+desc)
+	return nil
+}
+
+func (f *fakeGH) land(sha string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.missing, sha)
+}
+
+func (f *fakeGH) posted() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return strings.Join(f.statuses, "\n")
+}
+
+type fixture struct {
+	t      *testing.T
+	clone  string
+	runner string
+	record string
+	root   string
+	gh     *fakeGH
+}
+
+func run(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command(args[0], args[1:]...)
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("%v: %v\n%s", args, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// newFixture makes a clone of a bare origin, so origin/HEAD is main, and a fake local-ci.sh. The
+// runner records its directory, arguments and HEAD, sleeps for the commit's `sleep` file, and
+// exits with its `code` file.
+func newFixture(t *testing.T) *fixture {
+	t.Helper()
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &fixture{t: t, root: filepath.Join(base, "root"), record: filepath.Join(base, "record"), gh: &fakeGH{missing: map[string]bool{}}}
+	origin := filepath.Join(base, "origin.git")
+	run(t, base, "git", "init", "-q", "--bare", "-b", "main", origin)
+	f.clone = filepath.Join(base, "clone")
+	run(t, base, "git", "clone", "-q", origin, f.clone)
+	run(t, f.clone, "git", "config", "user.email", "t@example.com")
+	run(t, f.clone, "git", "config", "user.name", "t")
+	f.commit("main", map[string]string{"code": "0"})
+	run(t, f.clone, "git", "push", "-q", "origin", "main")
+	run(t, f.clone, "git", "remote", "set-head", "origin", "main")
+	f.runner = filepath.Join(base, "local-ci.sh")
+	script := fmt.Sprintf("#!/bin/sh\necho \"$PWD $* $(git rev-parse HEAD)\" >>%s\n[ -f sleep ] && sleep \"$(cat sleep)\"\nexit \"$(cat code)\"\n", f.record)
+	if err := os.WriteFile(f.runner, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+// commit commits files on branch and returns the commit.
+func (f *fixture) commit(branch string, files map[string]string) string {
+	f.t.Helper()
+	run(f.t, f.clone, "git", "checkout", "-q", "-B", branch)
+	_ = os.Remove(filepath.Join(f.clone, "sleep"))
+	for name, body := range files {
+		if err := os.WriteFile(filepath.Join(f.clone, name), []byte(body), 0o644); err != nil {
+			f.t.Fatal(err)
+		}
+	}
+	run(f.t, f.clone, "git", "add", "-A")
+	run(f.t, f.clone, "git", "commit", "-q", "--allow-empty", "-m", branch)
+	return run(f.t, f.clone, "git", "rev-parse", "HEAD")
+}
+
+func (f *fixture) queue(ctx context.Context, opts Options) *Queue {
+	f.t.Helper()
+	opts.Root, opts.Host, opts.Poll = f.root, "testhost", 10*time.Millisecond
+	q, err := New(opts, f.gh)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	q.Start(ctx)
+	return q
+}
+
+func (f *fixture) enqueue(q *Queue, sha, branch string) *Job {
+	f.t.Helper()
+	j, err := q.Enqueue(context.Background(), Request{Dir: f.clone, Repo: "panyam/fake", SHA: sha, Branch: branch, Runner: f.runner})
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return j
+}
+
+func waitFor(t *testing.T, q *Queue, id int, states ...string) Job {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		j, _ := q.Job(id)
+		for _, s := range states {
+			if j.State == s {
+				return j
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("job %d is %s, want %v (err %q)", id, j.State, states, j.Err)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestRunPasses(t *testing.T) {
+	f := newFixture(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	q := f.queue(ctx, Options{})
+	sha := f.commit("feature", map[string]string{"code": "0"})
+	j := waitFor(t, q, f.enqueue(q, sha, "feature").ID, Passed)
+
+	if got := f.gh.posted(); got != short(sha)+" pending queued on testhost" {
+		t.Errorf("statuses = %q, want only the queued pending", got)
+	}
+	rec, _ := os.ReadFile(f.record)
+	fields := strings.Fields(string(rec))
+	if len(fields) != 6 || fields[1] != "--sha" || fields[2] != sha || fields[3] != "--branch" || fields[4] != "feature" || fields[5] != sha {
+		t.Fatalf("runner saw %q, want <dir> --sha %s --branch feature %s", rec, sha, sha)
+	}
+	if !strings.HasPrefix(fields[0], filepath.Join(f.root, "wt")) {
+		t.Errorf("runner ran in %s, want a worktree under %s", fields[0], f.root)
+	}
+	if _, err := os.Stat(fields[0]); !os.IsNotExist(err) {
+		t.Errorf("worktree %s is still there", fields[0])
+	}
+	if n := strings.Count(run(t, f.clone, "git", "worktree", "list"), "\n"); n != 0 {
+		t.Errorf("clone still lists %d extra worktrees", n)
+	}
+	if _, err := os.Stat(j.Log); err != nil {
+		t.Errorf("no log: %v", err)
+	}
+}
+
+func TestFailures(t *testing.T) {
+	f := newFixture(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	q := f.queue(ctx, Options{})
+
+	failed := f.commit("a", map[string]string{"code": "1"})
+	waitFor(t, q, f.enqueue(q, failed, "a").ID, Failed)
+	if strings.Contains(f.gh.posted(), short(failed)+" error") {
+		t.Errorf("queue posted an error for a failed run; local-ci.sh posts that one: %s", f.gh.posted())
+	}
+
+	broken := f.commit("b", map[string]string{"code": "2"})
+	j := waitFor(t, q, f.enqueue(q, broken, "b").ID, Errored)
+	if !strings.Contains(f.gh.posted(), short(broken)+" error local-ci couldn't run on testhost") {
+		t.Errorf("no error status for exit 2: %s", f.gh.posted())
+	}
+	if !strings.Contains(j.Err, "exit 2") {
+		t.Errorf("Err = %q, want the exit code", j.Err)
+	}
+}
+
+func TestWaitsForGitHub(t *testing.T) {
+	f := newFixture(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	q := f.queue(ctx, Options{})
+	sha := f.commit("feature", map[string]string{"code": "0"})
+	f.gh.missing[sha] = true
+	j := f.enqueue(q, sha, "feature")
+	time.Sleep(100 * time.Millisecond)
+	if got, _ := q.Job(j.ID); got.State != Waiting || f.gh.posted() != "" {
+		t.Fatalf("before the push lands: state %s, statuses %q; want waiting and none", got.State, f.gh.posted())
+	}
+	f.gh.land(sha)
+	waitFor(t, q, j.ID, Passed)
+}
+
+func TestNeverLands(t *testing.T) {
+	f := newFixture(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	q := f.queue(ctx, Options{LandWait: 50 * time.Millisecond})
+	sha := f.commit("feature", map[string]string{"code": "0"})
+	f.gh.missing[sha] = true
+	j := waitFor(t, q, f.enqueue(q, sha, "feature").ID, Errored)
+	if !strings.Contains(j.Err, "never reached panyam/fake") {
+		t.Errorf("Err = %q", j.Err)
+	}
+}
+
+func TestSupersede(t *testing.T) {
+	f := newFixture(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	q := f.queue(ctx, Options{})
+	slow := f.commit("feature", map[string]string{"code": "0", "sleep": "30"})
+	old := f.enqueue(q, slow, "feature")
+	waitFor(t, q, old.ID, Running)
+	fast := f.commit("feature", map[string]string{"code": "0"})
+	start := time.Now()
+	waitFor(t, q, f.enqueue(q, fast, "feature").ID, Passed)
+
+	got, _ := q.Job(old.ID)
+	if got.State != Superseded || got.SupersededBy != fast {
+		t.Errorf("old job is %s by %q, want superseded by %s", got.State, got.SupersededBy, fast)
+	}
+	if !strings.Contains(f.gh.posted(), short(slow)+" error superseded by "+short(fast)) {
+		t.Errorf("no superseded status: %s", f.gh.posted())
+	}
+	if time.Since(start) > 10*time.Second {
+		t.Errorf("the superseded run kept a worker for %s", time.Since(start))
+	}
+}
+
+func TestDefaultBranchRunsEveryCommit(t *testing.T) {
+	f := newFixture(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	q := f.queue(ctx, Options{Workers: 1})
+	first := f.enqueue(q, f.commit("main", map[string]string{"code": "0", "sleep": "1"}), "main")
+	second := f.enqueue(q, f.commit("main", map[string]string{"code": "0"}), "main")
+	waitFor(t, q, first.ID, Passed)
+	waitFor(t, q, second.ID, Passed)
+}
+
+func TestWorkersLimit(t *testing.T) {
+	f := newFixture(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	q := f.queue(ctx, Options{Workers: 1})
+	a := f.enqueue(q, f.commit("a", map[string]string{"code": "0", "sleep": "1"}), "a")
+	waitFor(t, q, a.ID, Running)
+	b := f.enqueue(q, f.commit("b", map[string]string{"code": "0"}), "b")
+	if got := waitFor(t, q, b.ID, Queued, Running); got.State != Queued {
+		t.Errorf("second job is %s while the only worker is busy", got.State)
+	}
+	waitFor(t, q, b.ID, Passed)
+}
+
+func TestRestartRunsUnfinished(t *testing.T) {
+	f := newFixture(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	q := f.queue(ctx, Options{})
+	sha := f.commit("feature", map[string]string{"code": "0"})
+	f.gh.missing[sha] = true
+	j := f.enqueue(q, sha, "feature")
+	cancel()
+	q.Wait()
+
+	f.gh.land(sha)
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	defer cancel2()
+	q2 := f.queue(ctx2, Options{})
+	waitFor(t, q2, j.ID, Passed)
+	if next := f.enqueue(q2, f.commit("other", map[string]string{"code": "0"}), "other"); next.ID != j.ID+1 {
+		t.Errorf("next id = %d, want %d", next.ID, j.ID+1)
+	}
+}
