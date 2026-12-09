@@ -730,8 +730,9 @@ func planCmd() *cobra.Command {
 		Long: `Takes the seeds (a project name seeds all its units; project/unit seeds one), or
 --changed for every lib with unreleased commits or lagging deps, plus everything
 downstream, and orders them into waves. Each unit's action is release (lib),
-update (app: deps only) or none. It reads live state, so rerun it after each
-release to see what is left.
+update (app: deps only) or none. It fetches origin's tags into every clone
+first, so versions match origin, and it reads live state, so rerun it after
+each release to see what is left.
 
 --write saves the plan to dagbump.plan (or --out): each unit's commits, changed
 folders and dependency updates, with empty bump and notes fields to fill in.
@@ -747,7 +748,11 @@ lockfile folder of the manifest, and seeds the units that can fix a finding.
 Each gets a security: list in the plan file, and apply fixes it in the unit's
 dependency update. A plan carried from a --vuln plan scans again.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			g, err := loadGraph()
+			m, err := loadManifest(true)
+			if err != nil {
+				return err
+			}
+			g, err := dagbump.BuildGraphFetched(m)
 			if err != nil {
 				return err
 			}

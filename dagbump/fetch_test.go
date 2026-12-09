@@ -48,3 +48,42 @@ func TestFetchTagsRefusesMovedVersionTag(t *testing.T) {
 		t.Errorf("v0.1.0 was moved to origin's commit")
 	}
 }
+
+func TestBuildGraphFetchedSeesOriginTags(t *testing.T) {
+	root := t.TempDir()
+	dir := repo(t, root, "lib", map[string]string{"go.mod": gomod("example.com/lib")}, "v0.1.0")
+	m := manifestFor(t, root)
+	bare := filepath.Join(root, "remotes", "lib.git")
+	sh(t, root, "git init -q --bare -b main "+bare)
+	sh(t, dir, "git remote set-url origin "+bare+" && git push -q origin main --tags")
+	sh(t, root, "git -C "+bare+" tag v0.2.0 main")
+
+	g, err := BuildGraph(m)
+	must(t, err)
+	if u, _ := g.Get("lib"); u.Version != "v0.1.0" {
+		t.Fatalf("before the fetch: version %s, want the local v0.1.0", u.Version)
+	}
+	g, err = BuildGraphFetched(m)
+	must(t, err)
+	u, _ := g.Get("lib")
+	if u.Version != "v0.2.0" {
+		t.Errorf("version %s, want origin's v0.2.0", u.Version)
+	}
+	if len(u.Project.Warnings) != 0 {
+		t.Errorf("warnings %v", u.Project.Warnings)
+	}
+}
+
+func TestBuildGraphFetchedWarnsOnFailedFetch(t *testing.T) {
+	root := t.TempDir()
+	dir := repo(t, root, "lib", map[string]string{"go.mod": gomod("example.com/lib")}, "v0.1.0")
+	m := manifestFor(t, root)
+	sh(t, dir, "git remote set-url origin "+filepath.Join(root, "missing.git"))
+
+	g, err := BuildGraphFetched(m)
+	must(t, err)
+	u, _ := g.Get("lib")
+	if u.Version != "v0.1.0" || !strings.Contains(strings.Join(u.Project.Warnings, "\n"), "fetch failed") {
+		t.Errorf("version %s warnings %v, want v0.1.0 and a fetch warning", u.Version, u.Project.Warnings)
+	}
+}

@@ -409,6 +409,10 @@ func applyUnit(m *Manifest, pu *PlanUnit, opts ApplyOptions, save func() error) 
 		return err
 	}
 	u, _ = g.Get(pu.Unit)
+	if pu.Action == "release" && pu.Released == "" && u.Version != pu.Current {
+		return fmt.Errorf("%s's current version moved from %s to %s since the plan; rerun dagbump plan --write --carry <this plan> and check its notes",
+			u.Name, dashIfEmpty(pu.Current), dashIfEmpty(u.Version))
+	}
 
 	if pu.Status == "pending" || pu.Status == "failed" && pu.Released == "" {
 		if _, err := g.Update(u, r, UpdateOptions{Push: pu.Action == "update", Wait: opts.Wait, CheckLevel: opts.CheckLevel, Security: pu.Security, PR: opts.PR}); err != nil {

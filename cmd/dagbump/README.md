@@ -20,8 +20,10 @@ dagbump apply --dry-run            # print every step
 dagbump apply --yes                # update, release, push, publish, wave by wave
 ```
 
-`plan --write` records each unit's wave, action, current version and the commit it was planned
-against. It also records the unit's commits, changed folders and dependency updates. It leaves
+`plan` first fetches origin's tags into every clone, so each unit's current version is its newest
+tag on origin. A clone that fails to fetch gets a warning, and its versions come from its local
+tags. `plan --write` records each unit's wave, action, current version and the commit it was
+planned against. It also records the unit's commits, changed folders and dependency updates. It leaves
 `bump`, `version`, `notes`, `only` and `skip` empty for whoever writes the notes.
 
 A release pulls in each unit that depends on it. A lib joins as a release when a module it tags
@@ -54,7 +56,8 @@ The prompt's context carries `counted_commits`: the unit's commits, leaving out 
 and `docs:` and `chore:` commits. More than 10 asks for at least a minor bump.
 
 `apply` refuses a unit whose repo has commits the plan did not see, since its notes would
-describe the wrong change set. Before each unit it reloads the graph, so each unit sees the tags
+describe the wrong change set. It also refuses a release unit whose newest tag on origin differs
+from the plan's `current`, such as a release made from another clone after the plan. Before each unit it reloads the graph, so each unit sees the tags
 pushed by the units before it. After each unit it writes `status`, `released`, `tags` and
 `error` back into the file. A rerun skips the units marked done.
 
