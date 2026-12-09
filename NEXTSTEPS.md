@@ -21,9 +21,13 @@ Maintained by /checkpoint: one thread per branch, pruned when the branch merges.
   10+ minutes. Twelve repos now run image builds, docs, conformance, interop and CodeQL only on a
   published release, and prereleases skip them. Scorecard runs weekly. Here PR 89 merged:
   vulncheck skips `v*-*` tags and PR test runs cancel stale ones.
-- Next on CI speed, not started: dev prerelease tags (`vX.Y.Z-dev.N`) from dagbump, npm publishes
-  of prereleases under the `dev` dist-tag (ci-actions npm-publish and goapplib `publish.yml`), and
-  a `local-ci serve` daemon in ci-actions that runs `make ci` on push and posts `ci/local`.
+- ci-actions v0.2.1 ships `local-ci-serve`. It runs on this Mac as a launch agent at
+  http://localci:7317. In `CI_MODE=local` the pre-push hook hands it each commit, and it posts
+  `ci/local`. goapplib, servicekit and oneauth are on local-ci, with the hook installed, and all
+  three still run in github mode. oneauth pins v0.2.1; goapplib and servicekit pin v0.2.0.
+- Next on CI speed, not started: switch those repos to `CI_MODE=local`, dev prerelease tags
+  (`vX.Y.Z-dev.N`) from dagbump, and npm publishes of prereleases under the `dev` dist-tag
+  (ci-actions npm-publish and goapplib `publish.yml`).
 - Earlier run: merged PR 80; dropped the forgemirror cutover (launchd now runs `forgemirror
   --daily`, and `shared/forge-mirror.sh` is gone).
 
