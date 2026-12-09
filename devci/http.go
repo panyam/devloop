@@ -6,9 +6,12 @@ import (
 	"fmt"
 	"html/template"
 	"io"
+	"mime"
+	"net"
 	"net/http"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -20,10 +23,18 @@ import (
 //	GET  /                the dashboard
 //	GET  /runs/{id}       one run's page, with its log following live
 //	GET  /runs/{id}/log   the log as text, or as server-sent events with Accept: text/event-stream
+//
+// It answers only requests addressed to a loopback name (see allowedHosts), so a web page can't
+// reach it by pointing its own domain at 127.0.0.1. /enqueue also requires a JSON Content-Type,
+// which a browser can't send to another origin without asking first.
 func Handler(q *Queue) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "ok\n") })
 	mux.HandleFunc("POST /enqueue", func(w http.ResponseWriter, r *http.Request) {
+		if mt, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); mt != "application/json" {
+			http.Error(w, "Content-Type must be application/json", http.StatusUnsupportedMediaType)
+			return
+		}
 		var req Request
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&req); err != nil {
 			http.Error(w, "bad request: "+err.Error(), http.StatusBadRequest)
@@ -68,8 +79,21 @@ func Handler(q *Queue) http.Handler {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		http.ServeFile(w, r, j.Log)
 	})
-	return mux
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		host := r.Host
+		if h, _, err := net.SplitHostPort(host); err == nil {
+			host = h
+		}
+		if !allowedHosts[strings.ToLower(strings.Trim(host, "[]"))] {
+			http.Error(w, "local-ci-serve answers only 127.0.0.1, localhost, localci and local-ci", http.StatusMisdirectedRequest)
+			return
+		}
+		mux.ServeHTTP(w, r)
+	})
 }
+
+// allowedHosts are the names the daemon answers to. localci and local-ci need an /etc/hosts line.
+var allowedHosts = map[string]bool{"127.0.0.1": true, "::1": true, "localhost": true, "localci": true, "local-ci": true}
 
 func jobFor(q *Queue, w http.ResponseWriter, r *http.Request) (Job, bool) {
 	id, err := strconv.Atoi(r.PathValue("id"))

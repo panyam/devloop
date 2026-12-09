@@ -3,7 +3,7 @@
 // It serves a dashboard at http://127.0.0.1:7317.
 //
 //	go install github.com/panyam/ci-actions/local-ci/cmd/local-ci-serve@latest
-//	local-ci-serve [-addr 127.0.0.1:7317] [-workers 3] [-root ~/.cache/local-ci/serve]
+//	local-ci-serve [-addr 127.0.0.1:7317] [-workers 3] [-root ~/.cache/local-ci/serve] [-runner-root dir]...
 package main
 
 import (
@@ -36,6 +36,11 @@ func main() {
 	addr := flag.String("addr", "127.0.0.1:7317", "where to listen; loopback only")
 	workers := flag.Int("workers", 3, "runs at once")
 	root := flag.String("root", filepath.Join(cache, "local-ci", "serve"), "state, logs and worktrees")
+	var runnerRoots []string
+	flag.Func("runner-root", "a folder whose local-ci.sh may run; repeatable. Default "+filepath.Join(cache, "ci-actions")+". Add a ci-actions checkout to test it with LOCAL_CI_HOME", func(v string) error {
+		runnerRoots = append(runnerRoots, v)
+		return nil
+	})
 	flag.Parse()
 
 	// /enqueue runs the script it's given, so only this machine may reach it.
@@ -46,7 +51,7 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	q, err := serve.New(serve.Options{Root: *root, Workers: *workers}, serve.GH{})
+	q, err := serve.New(serve.Options{Root: *root, Workers: *workers, RunnerRoots: runnerRoots}, serve.GH{})
 	if err != nil {
 		log.Fatal(err)
 	}

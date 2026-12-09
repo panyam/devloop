@@ -77,6 +77,28 @@ func TestHTTP(t *testing.T) {
 		t.Errorf("/runs/99 = %d, want 404", code)
 	}
 
+	resp, err = http.Post(srv.URL+"/enqueue", "text/plain", bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnsupportedMediaType {
+		t.Errorf("/enqueue as text/plain = %d, want 415", resp.StatusCode)
+	}
+
+	for host, want := range map[string]int{"localci:7317": 200, "local-ci:7317": 200, "localhost": 200, "LocalCI": 200, "[::1]:7317": 200, "evil.example": 421, "evil.example:7317": 421} {
+		req, _ := http.NewRequest("GET", srv.URL+"/health", nil)
+		req.Host = host
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != want {
+			t.Errorf("Host %s = %d, want %d", host, resp.StatusCode, want)
+		}
+	}
+
 	resp, err = http.Post(srv.URL+"/enqueue", "application/json", strings.NewReader(`{"repo":"panyam/fake"}`))
 	if err != nil {
 		t.Fatal(err)
