@@ -1,5 +1,16 @@
 # Devloop Release Notes
 
+## [v0.6.1] - 2026-12-09
+
+A fix release for two dagbump failures seen in a release cascade, plus a gocurrent update.
+
+Fixed
+- dagbump no longer fails every fetch in a repo whose CI moves a rolling tag such as `latest`. It takes a moved non-version tag from origin and refuses a version tag that differs from origin's. Plan, status and preflight all fetch this way (PR 80).
+- dagbump's dependency update now commits files its build check creates, such as new content-hashed bundle chunks. Files that were untracked before the update stay out of the commit (PR 80, chakra issue 511).
+
+Dependencies
+- github.com/panyam/gocurrent v0.1.4 -> v0.1.5
+
 ## [v0.6.0] - 2026-12-08
 
 This release makes a dagbump cascade survive three failures from the 2026-12-06 run: old go vet findings, an npm publish that failed after the push, and a stale pnpm login.
