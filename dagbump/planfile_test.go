@@ -116,6 +116,28 @@ func TestApplyRefusesMovedRepo(t *testing.T) {
 	}
 }
 
+func TestApplyRefusesMovedVersion(t *testing.T) {
+	m, root, base, _ := applyFixture(t)
+	pf, path := writePlan(t, m, "base")
+	for _, pu := range pf.Units {
+		pu.Bump, pu.Notes = "patch", "notes\n"
+	}
+	head, _ := git(base, "rev-parse", "HEAD")
+	sh(t, root, "git -C "+filepath.Join(root, "remotes", "base.git")+" tag v0.1.1 main")
+
+	err := Apply(m, pf, ApplyOptions{Out: &strings.Builder{}})
+	if err == nil || !strings.Contains(err.Error(), "moved from v0.1.0 to v0.1.1") {
+		t.Fatalf("err = %v", err)
+	}
+	if now, _ := git(base, "rev-parse", "HEAD"); now != head {
+		t.Errorf("HEAD moved from %s to %s; the refusal should come before any commit", head, now)
+	}
+	pf, _ = LoadPlanFile(path)
+	if pf.Units[0].Status != "failed" {
+		t.Errorf("base: status %s", pf.Units[0].Status)
+	}
+}
+
 func TestPnpmLockAndAgeGuard(t *testing.T) {
 	dir := t.TempDir()
 	must(t, os.WriteFile(filepath.Join(dir, "pnpm-lock.yaml"), []byte(`lockfileVersion: '9.0'

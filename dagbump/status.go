@@ -198,16 +198,36 @@ func (s *Status) WriteMarkdown(w io.Writer) {
 func mdCell(s string) string { return strings.ReplaceAll(s, "|", `\|`) }
 
 // FetchAll fetches origin's branches and tags into every clone in m, so a
-// status report sees releases made elsewhere and commits not yet pulled. It
-// moves no working tree. A clone that fails to fetch is skipped; its
-// warnings show the stale state.
-func FetchAll(m *Manifest) {
+// report or plan sees releases made elsewhere and commits not yet pulled. It
+// moves no working tree. It returns the fetch errors by project name.
+func FetchAll(m *Manifest) map[string]error {
+	errs := map[string]error{}
 	for _, spec := range m.Projects {
 		if spec.Skip {
 			continue
 		}
-		_ = fetchTags(ExpandPath(spec.Path))
+		if err := fetchTags(ExpandPath(spec.Path)); err != nil {
+			errs[spec.Name] = err
+		}
 	}
+	return errs
+}
+
+// BuildGraphFetched runs FetchAll and then BuildGraph, so each unit's
+// version is origin's latest tag (issue 85). A clone that fails to fetch
+// gets a warning, since its versions come from its local tags.
+func BuildGraphFetched(m *Manifest) (*Graph, error) {
+	errs := FetchAll(m)
+	g, err := BuildGraph(m)
+	if err != nil {
+		return nil, err
+	}
+	for _, p := range g.Projects {
+		if err := errs[p.Name]; err != nil {
+			p.Warnings = append(p.Warnings, fmt.Sprintf("fetch failed, so versions come from the local tags: %v", err))
+		}
+	}
+	return g, nil
 }
 
 // StatusIssueTitle is the title PostStatus looks for, and gives the issue it
