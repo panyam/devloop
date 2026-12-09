@@ -172,6 +172,13 @@ func NewGraph(m *Manifest, projects []*Project) (*Graph, error) {
 					}
 					e := &Edge{From: u, To: to, Kind: "npm", Module: name, FromDir: n.Dir, Required: d.Spec,
 						Latest: to.NpmLatest(pkg), Propagates: npmPropagates(u, n, d.Section)}
+					peerLags := false
+					if d.Peer != "" && !localNpmSpec(d.Peer) {
+						e.Propagates = e.Propagates || npmPropagates(u, n, "peerDependencies")
+						if have := npmHave(NpmDep{Spec: d.Peer}); have != "" && e.Latest != "" && semver.Compare(e.Latest, have) > 0 {
+							peerLags, e.Required = true, d.Peer
+						}
+					}
 					if localNpmSpec(d.Spec) {
 						e.LocalReplace = d.Spec
 						if e.Propagates || n.Dir != "" {
@@ -183,6 +190,7 @@ func NewGraph(m *Manifest, projects []*Project) (*Graph, error) {
 					} else if have := npmHave(d); have != "" && e.Latest != "" {
 						e.Lagging = semver.Compare(e.Latest, have) > 0
 					}
+					e.Lagging = e.Lagging || peerLags
 					g.add(e)
 				}
 			}
