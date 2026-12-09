@@ -23,15 +23,16 @@ func TestHookToRun(t *testing.T) {
 	f := newFixture(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	q := f.queue(ctx, Options{})
+	here, err := filepath.Abs("..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := f.queue(ctx, Options{RunnerRoots: []string{here}})
 	srv := httptest.NewServer(Handler(q))
 	defer srv.Close()
 
 	sha := f.commit("feature", map[string]string{"Makefile": "ci:\n\t@echo e2e-ran\n"})
-	hook, err := filepath.Abs("../pre-push")
-	if err != nil {
-		t.Fatal(err)
-	}
+	hook := filepath.Join(here, "pre-push")
 	cmd := exec.Command(hook, "origin", "url")
 	cmd.Dir = f.clone
 	cmd.Stdin = strings.NewReader("refs/heads/feature " + sha + " refs/heads/feature 0000000000000000000000000000000000000000\n")

@@ -73,6 +73,10 @@ type Options struct {
 	LandWait time.Duration // how long a commit may take to reach GitHub; default 10m
 	Poll     time.Duration // how often to ask GitHub for it; default 5s
 	Host     string        // named in status descriptions; default the hostname
+	// RunnerRoots are the folders a Request's Runner may live under, as local-ci.sh. The
+	// default is ${XDG_CACHE_HOME:-~/.cache}/ci-actions, where scripts/local-ci downloads
+	// ci-actions. Anything that reaches /enqueue picks the runner, so it can't be any program.
+	RunnerRoots []string
 }
 
 // Queue holds the jobs and runs them.
@@ -101,6 +105,17 @@ func New(opts Options, gh GitHub) (*Queue, error) {
 	}
 	if opts.Poll <= 0 {
 		opts.Poll = 5 * time.Second
+	}
+	if len(opts.RunnerRoots) == 0 {
+		cache := os.Getenv("XDG_CACHE_HOME")
+		if cache == "" {
+			home, err := os.UserHomeDir()
+			if err != nil {
+				return nil, err
+			}
+			cache = filepath.Join(home, ".cache")
+		}
+		opts.RunnerRoots = []string{filepath.Join(cache, "ci-actions")}
 	}
 	if opts.Host == "" {
 		opts.Host, _ = os.Hostname()
@@ -154,6 +169,9 @@ func (q *Queue) Enqueue(ctx context.Context, req Request) (*Job, error) {
 	if req.Dir == "" || req.Repo == "" || req.SHA == "" || req.Runner == "" {
 		return nil, errors.New("dir, repo, sha and runner are required")
 	}
+	if err := q.checkRunner(req.Runner); err != nil {
+		return nil, err
+	}
 	q.mu.Lock()
 	q.nextID++
 	j := &Job{Request: req, ID: q.nextID, State: Waiting, Enqueued: time.Now()}
@@ -202,6 +220,27 @@ func (q *Queue) Job(id int) (Job, bool) {
 		}
 	}
 	return Job{}, false
+}
+
+// checkRunner accepts only a local-ci.sh under one of RunnerRoots, after resolving symlinks, so
+// a request can't name another program or climb out with "..".
+func (q *Queue) checkRunner(runner string) error {
+	real, err := filepath.EvalSymlinks(runner)
+	if err != nil {
+		return fmt.Errorf("runner %s: %w", runner, err)
+	}
+	if filepath.Base(real) == "local-ci.sh" {
+		for _, root := range q.opts.RunnerRoots {
+			r, err := filepath.EvalSymlinks(root)
+			if err != nil {
+				continue
+			}
+			if rel, err := filepath.Rel(r, real); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				return nil
+			}
+		}
+	}
+	return fmt.Errorf("runner %s isn't a local-ci.sh under %s", runner, strings.Join(q.opts.RunnerRoots, " or "))
 }
 
 // land waits in the background for GitHub to have the commit, posts pending, and queues the job.

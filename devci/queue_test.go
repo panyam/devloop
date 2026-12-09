@@ -108,6 +108,9 @@ func (f *fixture) commit(branch string, files map[string]string) string {
 func (f *fixture) queue(ctx context.Context, opts Options) *Queue {
 	f.t.Helper()
 	opts.Root, opts.Host, opts.Poll = f.root, "testhost", 10*time.Millisecond
+	if opts.RunnerRoots == nil {
+		opts.RunnerRoots = []string{filepath.Dir(f.runner)}
+	}
 	q, err := New(opts, f.gh)
 	if err != nil {
 		f.t.Fatal(err)
@@ -289,5 +292,37 @@ func TestRestartRunsUnfinished(t *testing.T) {
 	waitFor(t, q2, j.ID, Passed)
 	if next := f.enqueue(q2, f.commit("other", map[string]string{"code": "0"}), "other"); next.ID != j.ID+1 {
 		t.Errorf("next id = %d, want %d", next.ID, j.ID+1)
+	}
+}
+
+func TestRunnerMustBeLocalCI(t *testing.T) {
+	f := newFixture(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	q := f.queue(ctx, Options{})
+	sha := f.commit("feature", map[string]string{"code": "0"})
+	base := filepath.Dir(f.runner)
+
+	other := filepath.Join(base, "evil.sh")
+	os.WriteFile(other, []byte("#!/bin/sh\n"), 0o755)
+	outside := filepath.Join(t.TempDir(), "local-ci.sh")
+	os.WriteFile(outside, []byte("#!/bin/sh\n"), 0o755)
+	link := filepath.Join(base, "sub", "local-ci.sh")
+	os.MkdirAll(filepath.Dir(link), 0o755)
+	os.Symlink(outside, link)
+
+	for name, runner := range map[string]string{
+		"another program":       other,
+		"outside the roots":     outside,
+		"a symlink out":         link,
+		"a .. path":             filepath.Join(base, "sub", "..", "..", filepath.Base(filepath.Dir(outside)), "local-ci.sh"),
+		"a runner that is gone": filepath.Join(base, "nope", "local-ci.sh"),
+	} {
+		if _, err := q.Enqueue(ctx, Request{Dir: f.clone, Repo: "panyam/fake", SHA: sha, Runner: runner}); err == nil {
+			t.Errorf("%s: Enqueue took %s", name, runner)
+		}
+	}
+	if n := len(q.Jobs()); n != 0 {
+		t.Errorf("%d jobs queued, want 0", n)
 	}
 }
