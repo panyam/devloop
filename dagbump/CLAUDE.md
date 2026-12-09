@@ -62,6 +62,8 @@ config change.
   pathspecs. New code that counts unreleased commits should call it (issue 69).
 - `plan` builds its graph with `BuildGraphFetched`, which fetches every clone's tags first.
   `apply` refuses a release unit whose version moved since the plan (issue 85).
+- `NpmPackage.Deps` holds one entry per package name. A peer range on a package that another
+  section also lists goes in `NpmDep.Peer`, and the edge and `Update` handle both (issue 87).
 - Tag fetches go through `fetchTags`. It takes a moved non-version tag from origin, such as
   megh's rolling `latest`, and refuses a version tag that differs from origin's.
 - gh and glab calls go through `Forge` (`forge.go`, `forge_gitlab.go`). Run a new forge CLI call

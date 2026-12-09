@@ -36,6 +36,9 @@ type NpmDep struct {
 	Spec    string
 	Section string // dependencies | devDependencies | peerDependencies
 	Locked  string // version from package-lock.json, if any
+	// Peer is the peerDependencies range of a package that another section
+	// also lists. Both ranges are measured and both are updated (issue 87).
+	Peer string
 }
 
 // NpmPackage is one tracked package.json.
@@ -612,11 +615,19 @@ func (p *Project) loadNpm(rel string) error {
 		dir = ""
 	}
 	n := &NpmPackage{Dir: dir, Name: pj.Name, Version: pj.Version, Private: pj.Private || pj.Name == "", Deps: map[string]NpmDep{}, Scripts: pj.Scripts}
-	for section, deps := range map[string]map[string]string{
-		"peerDependencies": pj.PeerDependencies, "devDependencies": pj.DevDependencies, "dependencies": pj.Dependencies,
-	} {
-		for name, spec := range deps {
-			n.Deps[name] = NpmDep{Spec: spec, Section: section}
+	for _, sec := range []struct {
+		name string
+		deps map[string]string
+	}{{"dependencies", pj.Dependencies}, {"devDependencies", pj.DevDependencies}, {"peerDependencies", pj.PeerDependencies}} {
+		for name, spec := range sec.deps {
+			d, ok := n.Deps[name]
+			switch {
+			case !ok:
+				n.Deps[name] = NpmDep{Spec: spec, Section: sec.name}
+			case sec.name == "peerDependencies":
+				d.Peer = spec
+				n.Deps[name] = d
+			}
 		}
 	}
 	pkgDir := filepath.Dir(full)

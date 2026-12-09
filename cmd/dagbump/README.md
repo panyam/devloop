@@ -30,7 +30,9 @@ A release pulls in each unit that depends on it. A lib joins as a release when a
 requires the new version, or when a public package.json depends on it outside
 `devDependencies`. An app joins as an update through any of its go.mod or package.json files,
 private or not. For `devDependencies`, `npm_dev_deps` in `.dagbump.yaml` decides: by default
-they count in an app, since its bundler builds them in, and not in a lib.
+they count in an app, since its bundler builds them in, and not in a lib. A package listed in
+`peerDependencies` and in another section counts through either one, and an update raises both
+ranges.
 
 `notes --agent` runs a command once per release unit with empty notes, in that unit's repo
 folder. Units in one wave run in parallel, up to `--jobs`. The command reads a prompt on stdin:
