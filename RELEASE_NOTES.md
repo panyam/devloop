@@ -1,5 +1,14 @@
 # Devloop Release Notes
 
+## [v0.6.2] - 2026-12-09
+
+A fix release so dagbump plans from origin's tags, stops a release whose version moved after the plan, and reads a package listed in both peer and dev dependencies the same way on every run.
+
+Fixed
+- `dagbump plan` fetches origin's tags into every clone before it reads versions, so a release made from another clone shows as the unit's current version. A clone that fails to fetch gets a warning (PR 86, issue 85).
+- `dagbump apply` refuses a release unit whose newest tag moved since the plan, before it commits anything. It used to release a new version above the moved tag without an error (PR 86, issue 85).
+- A package in both `peerDependencies` and `devDependencies` keeps both ranges. dagbump judges lag by both and raises both in an update. Before, it read one of the two at random, so the same repo could lag on one run and not the next (PR 88, issue 87).
+
 ## [v0.6.1] - 2026-12-09
 
 A fix release for two dagbump failures seen in a release cascade, plus a gocurrent update.
