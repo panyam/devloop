@@ -17,7 +17,14 @@ Maintained by /checkpoint: one thread per branch, pruned when the branch merges.
   a lib), #83 (`--changed` misses lagging apps), #84 (`--quiet` hides git errors), #79 (per-repo
   holds and hand-off).
 - Older open work, all P3: #24, #61, #63, #67, #73.
-- This run: merged PR 80; dropped the forgemirror cutover (launchd now runs `forgemirror
+- 2026-12-09: GitHub Free runs 20 jobs at once per account, and cascade bursts queued jobs for
+  10+ minutes. Twelve repos now run image builds, docs, conformance, interop and CodeQL only on a
+  published release, and prereleases skip them. Scorecard runs weekly. Here PR 89 merged:
+  vulncheck skips `v*-*` tags and PR test runs cancel stale ones.
+- Next on CI speed, not started: dev prerelease tags (`vX.Y.Z-dev.N`) from dagbump, npm publishes
+  of prereleases under the `dev` dist-tag (ci-actions npm-publish and goapplib `publish.yml`), and
+  a `local-ci serve` daemon in ci-actions that runs `make ci` on push and posts `ci/local`.
+- Earlier run: merged PR 80; dropped the forgemirror cutover (launchd now runs `forgemirror
   --daily`, and `shared/forge-mirror.sh` is gone).
 
 ## Across threads
