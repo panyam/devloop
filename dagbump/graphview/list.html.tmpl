@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>dagbump list</title>
+<title>{{.Title}}</title>
 <style>
   :root {
     --bg: #ffffff; --panel: #f6f7f9; --line: #e3e5e9; --text: #111827; --muted: #6b7280;
@@ -77,7 +77,7 @@
 </head>
 <body>
 <header>
-  <h1>dagbump list</h1>
+  <h1>{{.Title}}</h1>
   <span class="src">{{.Manifest}}</span>
   <div class="stats" id="stats"></div>
   <div class="controls">
@@ -85,6 +85,7 @@
     <label><input type="checkbox" id="f-lag"> lagging</label>
     <label><input type="checkbox" id="f-unrel"> unreleased</label>
     <label><input type="checkbox" id="f-warn"> warnings</label>
+    {{.Controls}}
   </div>
 </header>
 <div class="legend">
@@ -110,6 +111,13 @@
 </div>
 <script>
 const DATA = {{.Data}};
+// A page that embeds this one adds to these before the script below runs: panel(u, el) after a
+// unit's details, row(u, tr) for each table row, filter(u) returning false to hide a unit,
+// filtering() saying whether its filters are on, and rowVal columns to sort by.
+const hooks = {panel: [], row: [], filter: [], filtering: () => false, rowVal: {}};
+</script>
+{{.Script}}
+<script>
 const units = DATA.units, layout = DATA.layout;
 for (const u of units)
   for (const k of ['tagged_modules', 'npm_packages', 'unreleased', 'lagging', 'depends_on', 'warnings']) u[k] ||= [];
@@ -197,6 +205,7 @@ function select(name, scroll) {
     u.tagged_modules.length ? [h('h3', {}, 'Tagged modules'), list(u.tagged_modules, m => h('code', {}, m))] : null,
     u.npm_packages.length ? [h('h3', {}, 'npm packages'), list(u.npm_packages, m => h('code', {}, m))] : null,
   ));
+  for (const f of hooks.panel) f(u, detail.firstChild);
 }
 
 // Table
@@ -204,6 +213,7 @@ const rowVal = {
   name: u => u.name, kind: u => u.kind, version: u => u.version, mods: u => u.tagged_modules.length,
   npm: u => u.npm_packages.length, unrel: u => u.unreleased.length, lag: u => u.lagging.length,
   cfg: u => u.has_config ? 1 : 0, notes: u => u.error ? 1e9 : u.warnings.length,
+  ...hooks.rowVal,
 };
 for (const u of units) {
   const notes = u.error ? [h('div', {class: 'err'}, 'ERROR: ' + u.error)] : u.warnings.map(w => h('div', {}, w));
@@ -213,6 +223,7 @@ for (const u of units) {
     h('td', {class: 'num' + (u.unreleased.length ? ' unrel' : '')}, u.unreleased.length),
     h('td', {class: 'num' + (u.lagging.length ? ' lag' : '')}, u.lagging.length),
     h('td', {}, u.has_config ? 'yes' : '-'), h('td', {class: 'notes'}, notes));
+  for (const f of hooks.row) f(u, tr);
   tr.onclick = () => select(u.name, true);
   tbody.append(tr);
 }
@@ -235,10 +246,10 @@ function applyFilter() {
   const s = q.value.trim().toLowerCase();
   const ok = u => (!s || u.name.toLowerCase().includes(s) || u.project.toLowerCase().includes(s)) &&
     (!fLag.checked || u.lagging.length) && (!fUnrel.checked || u.unreleased.length) &&
-    (!fWarn.checked || u.warnings.length || u.error);
+    (!fWarn.checked || u.warnings.length || u.error) && hooks.filter.every(f => f(u));
   const show = new Set(units.filter(ok).map(u => u.name));
   tbody.querySelectorAll('tr').forEach(r => r.classList.toggle('hidden', !show.has(r.dataset.name)));
-  const any = s || fLag.checked || fUnrel.checked || fWarn.checked;
+  const any = s || fLag.checked || fUnrel.checked || fWarn.checked || hooks.filtering();
   graph.querySelectorAll('.node').forEach(n => n.style.opacity = !any || show.has(n.dataset.name) ? '' : '.2');
 }
 [q, fLag, fUnrel, fWarn].forEach(el => el.addEventListener('input', applyFilter));

@@ -244,16 +244,22 @@ func Handler(q *Queue) http.Handler {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		http.ServeFile(w, r, j.Log)
 	})
+	return Guard(mux)
+}
+
+// Guard answers a request only when it's addressed to a loopback name (see allowedHosts), so a
+// web page can't reach h through a domain that resolves to 127.0.0.1.
+func Guard(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		host := r.Host
-		if h, _, err := net.SplitHostPort(host); err == nil {
-			host = h
+		if hh, _, err := net.SplitHostPort(host); err == nil {
+			host = hh
 		}
 		if !allowedHosts[strings.ToLower(strings.Trim(host, "[]"))] {
 			http.Error(w, "local-ci-serve answers only 127.0.0.1, localhost, localci and local-ci", http.StatusMisdirectedRequest)
 			return
 		}
-		mux.ServeHTTP(w, r)
+		h.ServeHTTP(w, r)
 	})
 }
 
@@ -522,7 +528,7 @@ pre.tail{max-height:20em}summary{cursor:pointer;color:#555}
 var listPage = template.Must(template.New("list").Funcs(funcs).Parse(`{{define "tags"}}{{range rootTags .}}<code>{{.}}</code> {{end}}{{with moduleTags .}}<span class="more" title="{{join . ", "}}">+{{len .}} module tags</span>{{end}}{{end}}<!DOCTYPE html>
 <html><head><title>local-ci serve</title>` + style + listStyle + `</head><body>
 <h1>local-ci serve{{if .Repo}}: {{.Repo}}{{end}}</h1>
-<p><a href="/pipeline{{if .Repo}}?repo={{.Repo}}{{end}}">Pipeline</a>: where each PR is, from light CI to release.{{if .Repo}} <a href="/">All repos</a>{{end}}</p>
+<p><a href="/pipeline{{if .Repo}}?repo={{.Repo}}{{end}}">Pipeline</a>: where each PR is, from light CI to release. <a href="/tree">Tree</a>: every repo in dagbump's graph, with what's unreleased, lagging and running.{{if .Repo}} <a href="/">All repos</a>{{end}}</p>
 <div id="watched">{{if .Watched}}<p class="watched">Watching {{range $i, $w := .Watched}}{{if $i}}, {{end}}<a href="/?repo={{$w.Repo}}">{{$w.Repo}}</a> <code>{{$w.Branch}}</code> at <code>{{short $w.Head}}</code>{{end}}. Checked {{ago .ScannedAt}}.</p>
 {{else}}<p class="watched">Watching no repos yet. A repo is watched once it has a run here and its CI_MODE is local.</p>{{end}}</div>
 <p><input id="filter" type="search" placeholder="Filter runs: repo, branch, commit, PR, tag, state…" autocomplete="off">

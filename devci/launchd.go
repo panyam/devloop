@@ -27,6 +27,7 @@ type Agent struct {
 	RunnerRoot string // devci's -runner-root
 	Agents     string // the LaunchAgents folder
 	Path       string // PATH for runs, so they find the same go, node, gh and make
+	Manifest   string // dagbump's manifest for /tree, as install found it; empty for devci's default
 	Domain     string // the launchctl domain, gui/<uid>
 	URL        string // where Install checks /health
 	Out        io.Writer
@@ -47,6 +48,10 @@ func (a *Agent) Plist() string {
 		return b.String()
 	}
 	logf := esc(filepath.Join(a.Root, "daemon.log"))
+	manifest := ""
+	if a.Manifest != "" {
+		manifest = "\n    <string>-manifest</string><string>" + esc(a.Manifest) + "</string>"
+	}
 	return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -56,7 +61,7 @@ func (a *Agent) Plist() string {
     <string>` + esc(a.Bin) + `</string>
     <string>serve</string>
     <string>-root</string><string>` + esc(a.Root) + `</string>
-    <string>-runner-root</string><string>` + esc(a.RunnerRoot) + `</string>
+    <string>-runner-root</string><string>` + esc(a.RunnerRoot) + `</string>` + manifest + `
   </array>
   <key>EnvironmentVariables</key><dict><key>PATH</key><string>` + esc(a.Path) + `</string></dict>
   <key>RunAtLoad</key><true/>

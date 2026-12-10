@@ -14,6 +14,10 @@ endpoint or behaviour change. Issue numbers before the move (#39 to #56) are ci-
   hook in `testdata/hook`, copied from ci-actions. `make refresh-devci-hook` copies it again.
 - `launchd.go` installs the login item. `Agent.Launchctl` is injectable, and `launchd_test.go`
   fakes launchd dropping an agent a moment after `bootout` returns.
+- `devci/tree` is the only package that imports dagbump, and only `cmd/devci` imports it. It
+  reads devci through the `Runs` interface (fake: `fakeRuns`). Its script, `tree.js`, runs
+  before dagbump's page script, so it may register hooks but not call that script's helpers at
+  load time. `TestTreeJSParses` runs `node --check` on it.
 - A template helper that gets the wrong type stops the page part way. The handlers log the error,
   so check `daemon.log` when a page ends early.
 - The live daemon's state is `~/.cache/local-ci/serve`. Don't point a scratch daemon at it: copy
