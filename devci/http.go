@@ -33,6 +33,7 @@ import (
 //	GET  /runs/{id}/heavy the release workflows at the run's commit (see Heavy)
 //	POST /runs/{id}/heavy {"workflows": [...]} dispatches those on the run's branch
 //	POST /runs/{id}/heavy-local runs make ci-heavy here on the run's commit (see RunHeavyHere)
+//	POST /runs/{id}/rerun queues a fresh run of a finished run (see Rerun)
 //
 // It answers only requests addressed to a loopback name (see allowedHosts), so a web page can't
 // reach it by pointing its own domain at 127.0.0.1. /enqueue also requires a JSON Content-Type,
@@ -143,6 +144,23 @@ func Handler(q *Queue) http.Handler {
 			return
 		}
 		json.NewEncoder(w).Encode(map[string]any{"started": started})
+	})
+	mux.HandleFunc("POST /runs/{id}/rerun", func(w http.ResponseWriter, r *http.Request) {
+		if !jsonBody(w, r) {
+			return
+		}
+		j, ok := jobFor(q, w, r)
+		if !ok {
+			return
+		}
+		n, err := q.Rerun(j.ID)
+		w.Header().Set("Content-Type", "application/json")
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+			return
+		}
+		json.NewEncoder(w).Encode(map[string]any{"id": n.ID, "state": n.State})
 	})
 	mux.HandleFunc("POST /runs/{id}/heavy-local", func(w http.ResponseWriter, r *http.Request) {
 		if !jsonBody(w, r) {
@@ -406,7 +424,8 @@ var runPage = template.Must(template.New("run").Funcs(funcs).Parse(`<!DOCTYPE ht
 <p><a href="/">All runs</a></p>
 <h1>#{{.ID}} {{.Repo}} <code>{{short .SHA}}</code></h1>
 <p>Branch <code>{{.Branch}}</code>, <span id="state" class="{{.State}}">{{.State}}</span>
-{{if .SupersededBy}}by <code>{{short .SupersededBy}}</code>{{end}} {{if .Err}}: {{.Err}}{{end}}</p>
+{{if .SupersededBy}}by <code>{{short .SupersededBy}}</code>{{end}} {{if .Err}}: {{.Err}}{{end}}
+{{if .Done}} <button id="rerun">Re-run</button> <span id="rerun-result"></span>{{end}}</p>
 {{if eq .Kind "main"}}<p>The daemon started this run: it's a new head of <code>{{.Branch}}</code>.</p>{{end}}
 {{if eq .Kind "heavy"}}<p>A heavy run: <code>make ci-heavy</code> on this commit, posting <code>ci/local-heavy</code>.</p>
 {{if .SARIF}}<p>Uploaded to code scanning: {{range .SARIF}}<code>{{.}}</code> {{end}}(<a href="https://github.com/{{.Repo}}/security/code-scanning">alerts</a>)</p>{{end}}
@@ -483,6 +502,13 @@ fetch("/runs/{{.ID}}/heavy").then(async r => {
     out.textContent = (body.started && body.started.length ? "Started " + body.started.join(", ") + ". " : "") + (body.error || "Reload in a minute for their results.");
   };
 });
+const rr = document.getElementById("rerun");
+if (rr) rr.onclick = async () => {
+  const res = await fetch("/runs/{{.ID}}/rerun", {method: "POST", headers: {"Content-Type": "application/json"}, body: "{}"});
+  const body = await res.json();
+  if (body.id) location.href = "/runs/" + body.id;
+  else document.getElementById("rerun-result").textContent = body.error;
+};
 const hl = document.getElementById("heavy-local");
 if (hl) hl.onclick = async () => {
   const out = document.getElementById("heavy-local-result");
