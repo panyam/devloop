@@ -252,3 +252,23 @@ func (GH) PutComment(repo string, pr int, id int64, body string) error {
 	}
 	return nil
 }
+
+// CreatePR opens a pull request with the API, so it needs no local checkout of the branch.
+func (GH) CreatePR(repo, head, base, title, body string) (PR, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "gh", "api", "-X", "POST", "repos/"+repo+"/pulls",
+		"-f", "title="+title, "-f", "head="+head, "-f", "base="+base, "-f", "body="+body).CombinedOutput()
+	if err != nil {
+		return PR{}, fmt.Errorf("%w: %s", err, strings.TrimSpace(string(out)))
+	}
+	var p struct {
+		Number int    `json:"number"`
+		Title  string `json:"title"`
+		URL    string `json:"html_url"`
+	}
+	if err := json.Unmarshal(out, &p); err != nil {
+		return PR{}, err
+	}
+	return PR{Number: p.Number, Title: p.Title, State: "open", URL: p.URL}, nil
+}
