@@ -707,6 +707,11 @@ type ReleaseOptions struct {
 	// points at HEAD. A runner that tags each green head can then call it
 	// on every pass. Release returns a nil plan when it did nothing.
 	NextPatch bool
+	// NoForgeRelease pushes the tags but creates no GitHub or GitLab
+	// release and runs no post_release hooks, so workflows that start on a
+	// published release do not run. Workflows on a tag push still do.
+	// dagbump publish creates the release later.
+	NoForgeRelease bool
 }
 
 // ReleasePlan is what Release will tag.
@@ -1205,6 +1210,10 @@ func (g *Graph) publishSteps(u *Unit, r *Runner, rp *ReleasePlan, notes string, 
 	// 9. wait for the proxy, then the GitHub release, so tag CI that runs
 	// on release: published finds every module served.
 	waitErr := waitProxy(proxyMods(rp.Modules, v), r, opts.ProxyWait)
+	if opts.NoForgeRelease {
+		r.Note("no %s release for %s (--no-github-release); dagbump publish creates it", forgeFor(p).Name(), rp.Tags[0])
+		return waitErr
+	}
 	if c.Publish.GitHubRelease == nil || *c.Publish.GitHubRelease {
 		if err := forgeFor(p).Release(r, p, rp.Tags[0], v, notes); err != nil {
 			return err
@@ -1376,6 +1385,10 @@ func (g *Graph) releaseMake(u *Unit, r *Runner, v, notes string, opts ReleaseOpt
 		}
 	}
 	waitErr := waitProxy(proxyMods(tagged, v), r, opts.ProxyWait)
+	if opts.NoForgeRelease {
+		r.Note("no %s release for %s (--no-github-release); dagbump publish creates it", forgeFor(p).Name(), v)
+		return rp, waitErr
+	}
 	if err := forgeFor(p).Release(r, p, v, v, notes); err != nil {
 		return nil, err
 	}

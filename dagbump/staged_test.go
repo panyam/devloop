@@ -44,3 +44,33 @@ func TestNextPatch(t *testing.T) {
 		t.Errorf("next-patch with bump: err = %v", err)
 	}
 }
+
+func TestNoGitHubRelease(t *testing.T) {
+	f := newPRFixture(t)
+	_, out, err := f.releaseWith(t, ReleaseOptions{NextPatch: true, NoForgeRelease: true})
+	must(t, err)
+	if n := f.calls(t, "release"); n != 0 {
+		t.Errorf("gh release ran %d times:\n%s", n, readText(t, f.log))
+	}
+	if got := gitOut(t, f.bare, "tag", "-l", "v0.1.1"); got != "v0.1.1" {
+		t.Errorf("tag not pushed: %q", got)
+	}
+	if !strings.Contains(out, "no GitHub release for v0.1.1") {
+		t.Errorf("output:\n%s", out)
+	}
+}
+
+func TestNoGitHubReleaseMakePath(t *testing.T) {
+	root := t.TempDir()
+	dir := repo(t, root, "base", map[string]string{"go.mod": gomod("example.com/base"), "Makefile": "tag:\n\tgit tag -a $(V) -m $(V)\n"}, "v0.1.0")
+	commitFile(t, dir, "f.go", "fix: something")
+	g, err := BuildGraph(manifestFor(t, root))
+	must(t, err)
+	u, _ := g.Get("base")
+	out := &bytes.Buffer{}
+	_, err = g.Release(u, &Runner{DryRun: true, Out: out}, ReleaseOptions{NextPatch: true, NoForgeRelease: true})
+	must(t, err)
+	if strings.Contains(out.String(), "gh release") || !strings.Contains(out.String(), "git push origin v0.1.1") {
+		t.Errorf("dry run:\n%s", out)
+	}
+}

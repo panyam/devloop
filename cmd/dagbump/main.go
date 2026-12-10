@@ -1266,6 +1266,7 @@ package npm already serves.`,
 	c.Flags().StringVar(&opts.Notes, "notes", "", "release-notes file: marker tag annotation and GitHub release body")
 	c.Flags().StringSliceVar(&opts.Only, "only", nil, "tag only these modules (folders) and the unit's modules that require them")
 	c.Flags().BoolVar(&opts.NoPush, "no-push", false, "stop after tagging locally")
+	c.Flags().BoolVar(&opts.NoForgeRelease, "no-github-release", false, "push the tags but create no GitHub or GitLab release and run no post_release hooks; dagbump publish creates the release later")
 	c.Flags().BoolVar(&opts.AllowLagging, "allow-lagging", false, "release even if deps lag their latest tags")
 	c.Flags().BoolVar(&opts.Force, "force", false, "release even with no unreleased commits")
 	c.Flags().BoolVar(&ignoreWindow, "ignore-window", false, "release outside the manifest's release_windows (a freeze still holds)")
