@@ -702,6 +702,20 @@ type ReleaseOptions struct {
 	// Resume finishes a release whose tags are already on origin; see
 	// Graph.Resume.
 	Resume bool
+	// NextPatch releases the next patch version, and does nothing when the
+	// unit has no unreleased commits, such as when a version tag already
+	// points at HEAD. A runner that tags each green head can then call it
+	// on every pass. Release returns a nil plan when it did nothing.
+	NextPatch bool
+	// NoForgeRelease pushes the tags but creates no GitHub or GitLab
+	// release and runs no post_release hooks, so workflows that start on a
+	// published release do not run. Workflows on a tag push still do.
+	// dagbump publish creates the release later.
+	NoForgeRelease bool
+
+	// generatedNotes marks notes dagbump wrote from git: they go on the
+	// tag but not into the changelog.
+	generatedNotes bool
 }
 
 // ReleasePlan is what Release will tag.
@@ -728,6 +742,16 @@ func (g *Graph) Release(u *Unit, r *Runner, opts ReleaseOptions) (*ReleasePlan, 
 		}
 		return nil, fmt.Errorf("%s lags its dependencies (%s); run `dagbump update %s` first", u.Name, strings.Join(s, "; "), u.Name)
 	}
+	if opts.NextPatch {
+		if opts.Bump != "" || opts.Version != "" {
+			return nil, errors.New("next-patch picks the version; leave out bump and version")
+		}
+		if len(u.Unreleased) == 0 && u.Version != "" && !opts.Force {
+			fmt.Fprintf(r.Out, "nothing to tag: %s has nothing unreleased since %s\n", u.Name, u.Version)
+			return nil, nil
+		}
+		opts.Bump = "patch"
+	}
 	if len(u.Unreleased) == 0 && u.Version != "" && !opts.Force {
 		return nil, fmt.Errorf("%s has nothing unreleased since %s", u.Name, u.Version)
 	}
@@ -742,6 +766,16 @@ func (g *Graph) Release(u *Unit, r *Runner, opts ReleaseOptions) (*ReleasePlan, 
 		}
 		if _, err := os.Stat(notes); err != nil {
 			return nil, err
+		}
+	} else if base := p.baseTag(u); opts.NoForgeRelease && base != "" {
+		// A tag-only release has no notes to hand, so its annotation lists
+		// the PRs and commits since the last tag.
+		if notes, err = writeChangeNotes(u, base, "HEAD"); err != nil {
+			return nil, err
+		}
+		if notes != "" {
+			defer os.Remove(notes)
+			opts.generatedNotes = true
 		}
 	}
 	r.Env = append(r.Env, "V="+v, "NOTES="+notes)
@@ -1062,7 +1096,7 @@ func (g *Graph) releaseNative(u *Unit, r *Runner, rp *ReleasePlan, notes string,
 	}
 
 	// 3. notes into the repo, hooks, then the release commit
-	if err := writeNotes(u, r, v, notes); err != nil {
+	if err := writeNotes(u, r, v, opts.changelogNotes(notes)); err != nil {
 		return err
 	}
 	for _, h := range c.Hooks.PreTag {
@@ -1190,6 +1224,10 @@ func (g *Graph) publishSteps(u *Unit, r *Runner, rp *ReleasePlan, notes string, 
 	// 9. wait for the proxy, then the GitHub release, so tag CI that runs
 	// on release: published finds every module served.
 	waitErr := waitProxy(proxyMods(rp.Modules, v), r, opts.ProxyWait)
+	if opts.NoForgeRelease {
+		r.Note("no %s release for %s (--no-github-release); dagbump publish creates it", forgeFor(p).Name(), rp.Tags[0])
+		return waitErr
+	}
 	if c.Publish.GitHubRelease == nil || *c.Publish.GitHubRelease {
 		if err := forgeFor(p).Release(r, p, rp.Tags[0], v, notes); err != nil {
 			return err
@@ -1319,7 +1357,7 @@ func (g *Graph) releaseMake(u *Unit, r *Runner, v, notes string, opts ReleaseOpt
 			return nil, err
 		}
 	}
-	if err := writeNotes(u, r, v, notes); err != nil {
+	if err := writeNotes(u, r, v, opts.changelogNotes(notes)); err != nil {
 		return nil, err
 	}
 	if err := r.Step(p.Dir, "git add -u && git diff --cached --quiet || git commit -q -m "+shellQuote("release: "+v)); err != nil {
@@ -1361,6 +1399,10 @@ func (g *Graph) releaseMake(u *Unit, r *Runner, v, notes string, opts ReleaseOpt
 		}
 	}
 	waitErr := waitProxy(proxyMods(tagged, v), r, opts.ProxyWait)
+	if opts.NoForgeRelease {
+		r.Note("no %s release for %s (--no-github-release); dagbump publish creates it", forgeFor(p).Name(), v)
+		return rp, waitErr
+	}
 	if err := forgeFor(p).Release(r, p, v, v, notes); err != nil {
 		return nil, err
 	}

@@ -12,7 +12,8 @@ import (
 // prFixture is base at v0.1.0 plus one unreleased commit, pushed to a bare
 // remote, with a fake gh on PATH. The fake answers from files in its state
 // folder: allow (the repo allows merge commits), checks (gh pr checks
-// lines) and merge_fail (refuse the merge). Its pr merge does a real
+// lines), merge_fail (refuse the merge) and releases (one tag a line;
+// release create adds to it and copies its notes file to notes). Its pr merge does a real
 // --no-ff merge of the PR branch into the bare remote's main.
 type prFixture struct {
 	m          *Manifest
@@ -43,6 +44,11 @@ case "$1 $2" in
   prev=""; for a in "$@"; do [ "$prev" = "--head" ] && echo "$a" > $S/head; prev="$a"; done
   echo 7 > $S/pr; echo https://github.com/acme/base/pull/7 ;;
 "pr checks") cat $S/checks ;;
+"release list") cat $S/releases 2>/dev/null; true ;;
+"release view") grep -qx "$3" $S/releases 2>/dev/null ;;
+"release create")
+  echo "$3" >> $S/releases
+  prev=""; for a in "$@"; do [ "$prev" = "--notes-file" ] && cp "$a" $S/notes; prev="$a"; done ;;
 "pr merge")
   [ -f $S/merge_fail ] && { echo "review required" >&2; exit 1; }
   bare=$(git remote get-url origin); tmp=$(mktemp -d)

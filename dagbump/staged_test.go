@@ -1,0 +1,224 @@
+package dagbump
+
+import (
+	"bytes"
+	"strings"
+	"testing"
+)
+
+func (f *prFixture) releaseWith(t *testing.T, opts ReleaseOptions) (*ReleasePlan, string, error) {
+	t.Helper()
+	g, err := BuildGraph(f.m)
+	must(t, err)
+	u, err := g.Get("base")
+	must(t, err)
+	u.Project.Remote = "github.com/acme/base"
+	out := &bytes.Buffer{}
+	rp, err := g.Release(u, &Runner{Out: out}, opts)
+	return rp, out.String(), err
+}
+
+func TestNextPatch(t *testing.T) {
+	f := newPRFixture(t)
+	rp, _, err := f.releaseWith(t, ReleaseOptions{NextPatch: true})
+	must(t, err)
+	if rp == nil || rp.Version != "v0.1.1" {
+		t.Fatalf("plan = %+v, want v0.1.1", rp)
+	}
+	if got := gitOut(t, f.bare, "tag", "-l"); got != "v0.1.0\nv0.1.1" {
+		t.Fatalf("remote tags = %q", got)
+	}
+	if got := gitOut(t, f.dir, "tag", "-l", "--format=%(contents)", "v0.1.1"); got != "v0.1.1" {
+		t.Errorf("a release with a forge release got generated notes: %q", got)
+	}
+
+	rp, out, err := f.releaseWith(t, ReleaseOptions{NextPatch: true})
+	if err != nil || rp != nil {
+		t.Fatalf("second pass: plan %+v, err %v", rp, err)
+	}
+	if !strings.Contains(out, "nothing to tag: base has nothing unreleased since v0.1.1") {
+		t.Errorf("second pass output:\n%s", out)
+	}
+	if got := gitOut(t, f.bare, "tag", "-l"); got != "v0.1.0\nv0.1.1" {
+		t.Errorf("second pass tagged: %q", got)
+	}
+
+	if _, _, err := f.releaseWith(t, ReleaseOptions{NextPatch: true, Bump: "minor"}); err == nil || !strings.Contains(err.Error(), "leave out bump and version") {
+		t.Errorf("next-patch with bump: err = %v", err)
+	}
+}
+
+func TestNoGitHubRelease(t *testing.T) {
+	f := newPRFixture(t)
+	_, out, err := f.releaseWith(t, ReleaseOptions{NextPatch: true, NoForgeRelease: true})
+	must(t, err)
+	if n := f.calls(t, "release"); n != 0 {
+		t.Errorf("gh release ran %d times:\n%s", n, readText(t, f.log))
+	}
+	if got := gitOut(t, f.bare, "tag", "-l", "v0.1.1"); got != "v0.1.1" {
+		t.Errorf("tag not pushed: %q", got)
+	}
+	if !strings.Contains(out, "no GitHub release for v0.1.1") {
+		t.Errorf("output:\n%s", out)
+	}
+}
+
+func TestNoGitHubReleaseMakePath(t *testing.T) {
+	root := t.TempDir()
+	dir := repo(t, root, "base", map[string]string{"go.mod": gomod("example.com/base"), "Makefile": "tag:\n\tgit tag -a $(V) -m $(V)\n"}, "v0.1.0")
+	commitFile(t, dir, "f.go", "fix: something")
+	g, err := BuildGraph(manifestFor(t, root))
+	must(t, err)
+	u, _ := g.Get("base")
+	out := &bytes.Buffer{}
+	_, err = g.Release(u, &Runner{DryRun: true, Out: out}, ReleaseOptions{NextPatch: true, NoForgeRelease: true})
+	must(t, err)
+	if strings.Contains(out.String(), "gh release") || !strings.Contains(out.String(), "git push origin v0.1.1") {
+		t.Errorf("dry run:\n%s", out)
+	}
+}
+
+func TestTagOnlyNotes(t *testing.T) {
+	f := newPRFixture(t)
+	commitFile(t, f.dir, "CHANGELOG.md", "# Changes")
+	sh(t, f.dir, `git checkout -q -b feat && echo x > feat.go && git add feat.go && git commit -q -m "feat: inner commit" &&
+		git checkout -q main && git merge -q --no-ff feat -m "Merge pull request #12 from acme/feat" -m "Add foo" &&
+		echo y > g.go && git add g.go && git commit -q -m "release: not counted"`)
+	_, _, err := f.releaseWith(t, ReleaseOptions{NextPatch: true, NoForgeRelease: true})
+	must(t, err)
+	want := "## Merged\n\n- #12 Add foo\n\n## Commits\n\n"
+	got := gitOut(t, f.dir, "tag", "-l", "--format=%(contents)", "v0.1.1")
+	if !strings.HasPrefix(got, want) || !strings.Contains(got, "- fix: something (") || !strings.Contains(got, "- # Changes (") {
+		t.Errorf("annotation:\n%s", got)
+	}
+	for _, not := range []string{"inner commit", "release: not counted"} {
+		if strings.Contains(got, not) {
+			t.Errorf("annotation lists %q:\n%s", not, got)
+		}
+	}
+	if cl := gitOut(t, f.dir, "show", "v0.1.1:CHANGELOG.md"); cl != "# Changes" {
+		t.Errorf("generated notes went into the changelog:\n%s", cl)
+	}
+}
+
+func TestReleaseBefore(t *testing.T) {
+	tags := []string{"v0.2.0", "v0.10.0", "v0.11.0-rc.1", "ext/a/v0.12.0", "latest", "v0.9.0"}
+	stable := stableReleases(tags, "")
+	if got := strings.Join(stable, " "); got != "v0.2.0 v0.10.0 v0.9.0" {
+		t.Errorf("stable root releases: %q", got)
+	}
+	for v, want := range map[string]string{"v0.11.0": "v0.10.0", "v0.10.0": "v0.9.0", "v0.2.0": ""} {
+		if got := releaseBefore(stable, "", v); got != want {
+			t.Errorf("before %s: %q, want %q", v, got, want)
+		}
+	}
+	if got := releaseBefore(stableReleases(tags, "ext/a"), "ext/a", "v0.13.0"); got != "ext/a/v0.12.0" {
+		t.Errorf("ext/a: %q", got)
+	}
+}
+
+func TestReleases(t *testing.T) {
+	f := newPRFixture(t)
+	g, err := BuildGraph(f.m)
+	must(t, err)
+	u, _ := g.Get("base")
+	p := u.Project
+
+	p.Remote = "github.com/acme/base"
+	f.set(t, "releases", "v0.1.0\nv0.0.9")
+	if got, err := forgeFor(p).Releases(p, ""); err != nil || strings.Join(got, " ") != "v0.1.0 v0.0.9" {
+		t.Errorf("GitHub: %q, %v", got, err)
+	}
+	if f.calls(t, "release list --exclude-drafts --exclude-pre-releases") != 1 {
+		t.Errorf("gh calls:\n%s", readText(t, f.log))
+	}
+
+	gl := newGitLabFixture(t)
+	g, err = BuildGraph(gl.m)
+	must(t, err)
+	u, _ = g.Get("base")
+	p = u.Project
+	p.Remote = "gitlab.com/acme/base"
+	gl.set(t, "releases", `[{"tag_name":"v0.3.0-rc.1"},{"tag_name":"v0.2.0"}]`)
+	if got, err := forgeFor(p).Releases(p, ""); err != nil || strings.Join(got, " ") != "v0.2.0" {
+		t.Errorf("GitLab: %q, %v", got, err)
+	}
+}
+
+func (f *prFixture) publish(t *testing.T, version string) (string, error) {
+	t.Helper()
+	g, err := BuildGraph(f.m)
+	must(t, err)
+	u, err := g.Get("base")
+	must(t, err)
+	u.Project.Remote = "github.com/acme/base"
+	out := &bytes.Buffer{}
+	_, err = g.Publish(u, &Runner{Out: out}, ReleaseOptions{Version: version})
+	return out.String(), err
+}
+
+// Two tag-only releases after v0.1.0's GitHub release: publish gives the
+// newest one a release whose notes cover both.
+func TestPublish(t *testing.T) {
+	f := newPRFixture(t)
+	f.set(t, "releases", "v0.1.0")
+	_, _, err := f.releaseWith(t, ReleaseOptions{NextPatch: true, NoForgeRelease: true})
+	must(t, err)
+	sh(t, f.dir, `git checkout -q -b feat && echo x > feat.go && git add feat.go && git commit -q -m "feat: inner" &&
+		git checkout -q main && git merge -q --no-ff feat -m "Merge pull request #12 from acme/feat" -m "Add foo"`)
+	_, _, err = f.releaseWith(t, ReleaseOptions{NextPatch: true, NoForgeRelease: true})
+	must(t, err)
+	if n := f.calls(t, "release create"); n != 0 {
+		t.Fatalf("tag-only releases created %d releases", n)
+	}
+
+	out, err := f.publish(t, "")
+	must(t, err)
+	if f.calls(t, "release create v0.1.2 --verify-tag") != 1 {
+		t.Fatalf("gh calls:\n%s\noutput:\n%s", readText(t, f.log), out)
+	}
+	notes := readText(t, f.state+"/notes")
+	if !strings.Contains(notes, "- #12 Add foo") || !strings.Contains(notes, "- fix: something (") || strings.Contains(notes, "release:") {
+		t.Errorf("notes:\n%s", notes)
+	}
+
+	out, err = f.publish(t, "")
+	must(t, err)
+	if n := f.calls(t, "release create"); n != 1 || !strings.Contains(out, "v0.1.2 already has a GitHub release") {
+		t.Errorf("second publish: %d creates, output:\n%s", n, out)
+	}
+}
+
+func TestPublishOlderTagAndRefusals(t *testing.T) {
+	f := newPRFixture(t)
+	f.set(t, "releases", "v0.1.0")
+	_, _, err := f.releaseWith(t, ReleaseOptions{NextPatch: true, NoForgeRelease: true})
+	must(t, err)
+	commitFile(t, f.dir, "g.go", "fix: later")
+	_, _, err = f.releaseWith(t, ReleaseOptions{NextPatch: true, NoForgeRelease: true})
+	must(t, err)
+
+	_, err = f.publish(t, "")
+	must(t, err)
+	_, err = f.publish(t, "v0.1.1")
+	must(t, err)
+	if f.calls(t, "release create v0.1.1 ") != 1 || f.calls(t, "release create v0.1.2 ") != 1 {
+		t.Errorf("gh calls:\n%s", readText(t, f.log))
+	}
+	if notes := readText(t, f.state+"/notes"); !strings.Contains(notes, "fix: something") || strings.Contains(notes, "fix: later") {
+		t.Errorf("v0.1.1 notes:\n%s", notes)
+	}
+	out, err := f.publish(t, "v0.1.1")
+	must(t, err)
+	if f.calls(t, "release create v0.1.1 ") != 1 || !strings.Contains(out, "v0.1.1 already has a GitHub release") {
+		t.Errorf("republishing an older release: output:\n%s", out)
+	}
+
+	sh(t, f.dir, "git tag -a v0.1.3 -m v0.1.3")
+	if _, err := f.publish(t, "v0.1.3"); err == nil || !strings.Contains(err.Error(), "not on origin") {
+		t.Errorf("local-only tag: err = %v", err)
+	}
+	if _, err := f.publish(t, "v9.9.9"); err == nil || !strings.Contains(err.Error(), "no tag at v9.9.9") {
+		t.Errorf("missing tag: err = %v", err)
+	}
+}

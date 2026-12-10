@@ -52,7 +52,7 @@ Typical flow:
 	root.PersistentFlags().StringVar(&manifestPath, "manifest", dagbump.DefaultManifestPath(), "manifest file ($DAGBUMP_MANIFEST)")
 	root.PersistentFlags().BoolVar(&jsonOut, "json", false, "print JSON")
 	root.AddCommand(manifestCmd(), discoverCmd(), addCmd(), removeCmd(), linkCmd(), unlinkCmd(), initCmd(),
-		listCmd(), statusCmd(), graphCmd(), planCmd(), notesCmd(), applyCmd(), contextCmd(), updateCmd(), releaseCmd())
+		listCmd(), statusCmd(), graphCmd(), planCmd(), notesCmd(), applyCmd(), contextCmd(), updateCmd(), releaseCmd(), publishCmd())
 	if err := root.Execute(); err != nil {
 		os.Exit(1)
 	}
@@ -1248,7 +1248,7 @@ package npm already serves.`,
 				release = g.Resume
 			}
 			rp, err := release(u, r, opts)
-			if err != nil {
+			if err != nil || rp == nil {
 				return err
 			}
 			verb := "released"
@@ -1262,9 +1262,11 @@ package npm already serves.`,
 	c.Flags().BoolVar(&dryRun, "dry-run", false, "print the steps only")
 	c.Flags().StringVar(&opts.Bump, "bump", "", "patch, minor or major")
 	c.Flags().StringVar(&opts.Version, "version", "", "explicit version instead of --bump")
+	c.Flags().BoolVar(&opts.NextPatch, "next-patch", false, "release the next patch version, or exit 0 doing nothing when there is nothing unreleased")
 	c.Flags().StringVar(&opts.Notes, "notes", "", "release-notes file: marker tag annotation and GitHub release body")
 	c.Flags().StringSliceVar(&opts.Only, "only", nil, "tag only these modules (folders) and the unit's modules that require them")
 	c.Flags().BoolVar(&opts.NoPush, "no-push", false, "stop after tagging locally")
+	c.Flags().BoolVar(&opts.NoForgeRelease, "no-github-release", false, "push the tags but create no GitHub or GitLab release and run no post_release hooks; dagbump publish creates the release later")
 	c.Flags().BoolVar(&opts.AllowLagging, "allow-lagging", false, "release even if deps lag their latest tags")
 	c.Flags().BoolVar(&opts.Force, "force", false, "release even with no unreleased commits")
 	c.Flags().BoolVar(&ignoreWindow, "ignore-window", false, "release outside the manifest's release_windows (a freeze still holds)")
@@ -1272,6 +1274,55 @@ package npm already serves.`,
 	c.Flags().BoolVar(&opts.Resume, "resume", false, "finish a release whose tags are already on origin: npm publish, proxy wait, GitHub release")
 	c.Flags().StringVar(&opts.OTP, "otp", "", "npm one-time code for each npm publish (overrides the manifest's npm_otp_cmd)")
 	pr = prFlags(c)
+	return c
+}
+
+func publishCmd() *cobra.Command {
+	var ignoreWindow, dryRun bool
+	var opts dagbump.ReleaseOptions
+	c := &cobra.Command{
+		Use:   "publish [project or unit]",
+		Short: "Create the GitHub release for a tag that release --no-github-release pushed",
+		Long: `Publishes the newest version tag, or --tag, which starts the workflows that
+run on a published release. The notes list the PRs merged and the direct
+commits since the unit's newest published release. Without an earlier
+release they are the tag's annotation.
+
+It refuses a tag that is not on origin. A direct npm publish that is already
+done is skipped, as in release --resume, and a tag that already has a release
+is left alone. With no argument it publishes the repo holding the current
+folder.`,
+		Args: cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			g, u, err := prepare(optArg(args), dryRun)
+			if err != nil {
+				return err
+			}
+			project, _, _ := strings.Cut(u.Name, "/")
+			if err := g.Manifest.Gate(u.Name, project, time.Now(), ignoreWindow); err != nil {
+				if !dryRun {
+					return err
+				}
+				fmt.Printf("# a real run stops here: %v\n", err)
+			}
+			r := &dagbump.Runner{DryRun: dryRun, Out: os.Stdout}
+			rp, err := g.Publish(u, r, opts)
+			if err != nil {
+				return err
+			}
+			verb := "published"
+			if dryRun {
+				verb = "dry run: would publish"
+			}
+			fmt.Printf("%s %s %s\n", verb, u.Name, rp.Tags[0])
+			return nil
+		},
+	}
+	c.Flags().BoolVar(&dryRun, "dry-run", false, "print the steps only")
+	c.Flags().StringVar(&opts.Version, "tag", "", "version to publish (default: the unit's latest tag)")
+	c.Flags().BoolVar(&ignoreWindow, "ignore-window", false, "publish outside the manifest's release_windows (a freeze still holds)")
+	c.Flags().DurationVar(&opts.ProxyWait, "proxy-wait", 10*time.Minute, "how long to wait for the Go proxy to serve the tagged modules (0 skips)")
+	c.Flags().StringVar(&opts.OTP, "otp", "", "npm one-time code for an npm publish still to do")
 	return c
 }
 

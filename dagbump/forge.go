@@ -18,6 +18,9 @@ type Forge interface {
 	// Release creates the release for tag unless one exists. notes is a
 	// file of release notes; empty asks the forge to generate them.
 	Release(r *Runner, p *Project, tag, v, notes string) error
+	// Releases returns the tags of the published releases whose tag is
+	// prefix's (TagName(prefix, v)), skipping drafts and prereleases.
+	Releases(p *Project, prefix string) ([]string, error)
 	// CheckMergeCommits returns an error when the repo refuses merge
 	// commits, which PR mode needs.
 	CheckMergeCommits(p *Project) error
@@ -90,6 +93,57 @@ func (github) Release(r *Runner, p *Project, tag, v, notes string) error {
 		cmd += " --prerelease"
 	}
 	return forgeStep(r, p, p.Dir, cmd)
+}
+
+func (github) Releases(p *Project, prefix string) ([]string, error) {
+	out, err := forgeRun(p, "gh", "release", "list", "--exclude-drafts", "--exclude-pre-releases", "--limit", "100",
+		"--json", "tagName", "--jq", ".[].tagName")
+	if err != nil {
+		return nil, err
+	}
+	return stableReleases(strings.Fields(out), prefix), nil
+}
+
+// stableReleases keeps the tags that are prefix's and carry a stable
+// version.
+func stableReleases(tags []string, prefix string) []string {
+	var keep []string
+	for _, t := range tags {
+		if v := tagVersion(t, prefix); v != "" && semver.Prerelease(v) == "" {
+			keep = append(keep, t)
+		}
+	}
+	return keep
+}
+
+// tagVersion is the version in tag when tag is prefix's, else "".
+func tagVersion(tag, prefix string) string {
+	v := tag
+	if prefix != "" {
+		var ok bool
+		if v, ok = strings.CutPrefix(tag, prefix+"/"); !ok {
+			return ""
+		}
+	}
+	if !semver.IsValid(v) || strings.Contains(v, "/") {
+		return ""
+	}
+	return v
+}
+
+// releaseBefore picks the highest release below v, or "".
+func releaseBefore(releases []string, prefix, v string) string {
+	best, bestV := "", ""
+	for _, t := range releases {
+		tv := tagVersion(t, prefix)
+		if tv == "" || semver.Compare(tv, v) >= 0 {
+			continue
+		}
+		if bestV == "" || semver.Compare(tv, bestV) > 0 {
+			best, bestV = t, tv
+		}
+	}
+	return best
 }
 
 func (g github) CheckMergeCommits(p *Project) error {
