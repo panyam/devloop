@@ -28,6 +28,7 @@ import (
 //	GET  /runs/{id}/steps the steps as JSON (see Steps)
 //	GET  /runs/{id}/files every file in the run's artifacts folder as JSON
 //	GET  /runs/{id}/files/{path...}  one of those files
+//	GET  /runs/{id}/release the PRs and direct commits a release commit ships (see Release)
 //	GET  /runs/{id}/heavy the release workflows at the run's commit (see Heavy)
 //	POST /runs/{id}/heavy {"workflows": [...]} dispatches those on the run's branch
 //
@@ -82,7 +83,7 @@ func Handler(q *Queue) http.Handler {
 		// A release's heavy checks finish minutes after the run, so the page asks GitHub again.
 		j, _ = q.Relink(j.ID)
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		runPage.Execute(w, newRunView(j))
+		runPage.Execute(w, newRunView(q, j))
 	})
 	mux.HandleFunc("GET /runs/{id}/steps", func(w http.ResponseWriter, r *http.Request) {
 		j, ok := jobFor(q, w, r)
@@ -91,6 +92,14 @@ func Handler(q *Queue) http.Handler {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(Steps(j))
+	})
+	mux.HandleFunc("GET /runs/{id}/release", func(w http.ResponseWriter, r *http.Request) {
+		j, ok := jobFor(q, w, r)
+		if !ok {
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(q.Release(j))
 	})
 	mux.HandleFunc("GET /runs/{id}/heavy", func(w http.ResponseWriter, r *http.Request) {
 		j, ok := jobFor(q, w, r)
@@ -223,10 +232,11 @@ type runView struct {
 	// Shown are GitHub's checks minus skipped ones. In local mode every test job skips.
 	Shown   []Check
 	Skipped int
+	Release *Release // set when a tag points at the commit
 }
 
-func newRunView(j Job) *runView {
-	v := &runView{Job: j, Steps: Steps(j), Files: files(j)}
+func newRunView(q *Queue, j Job) *runView {
+	v := &runView{Job: j, Steps: Steps(j), Files: files(j), Release: q.Release(j)}
 	for _, c := range j.Checks {
 		if c.State == "skipped" {
 			v.Skipped++
@@ -365,6 +375,15 @@ var runPage = template.Must(template.New("run").Funcs(funcs).Parse(`<!DOCTYPE ht
 {{if .SupersededBy}}by <code>{{short .SupersededBy}}</code>{{end}} {{if .Err}}: {{.Err}}{{end}}</p>
 {{range .PRs}}<p>PR <a href="{{.URL}}">#{{.Number}} {{.Title}}</a>, <span class="pr-{{.State}}">{{.State}}</span></p>{{end}}
 {{if .Tags}}<p>Tags {{range .Tags}}<a href="https://github.com/{{$.Repo}}/releases/tag/{{.}}"><code>{{.}}</code></a> {{end}}</p>{{end}}
+{{with .Release}}<h2>Release {{.Tag}}</h2>
+<p>This commit is a release. It ships everything since {{if .Prev}}<a href="https://github.com/{{$.Repo}}/releases/tag/{{.Prev}}"><code>{{.Prev}}</code></a>{{else}}the start of the history{{end}}:
+{{len .PRs}} PR{{if ne (len .PRs) 1}}s{{end}} and {{len .Direct}} direct commit{{if ne (len .Direct) 1}}s{{end}}. Each PR's own local run checked its head before the merge. This run checks them together.</p>
+<table><tr><th>PR</th><th>Title</th><th>Head</th><th>Local run</th></tr>
+{{range .PRs}}<tr><td><a href="https://github.com/{{$.Repo}}/pull/{{.Number}}">#{{.Number}}</a></td><td>{{.Title}}</td><td><code>{{short .Head}}</code></td>
+<td>{{if .RunID}}<a href="/runs/{{.RunID}}">#{{.RunID}}</a> <span class="{{.State}}">{{.State}}</span>{{else}}none{{end}}</td></tr>
+{{else}}<tr><td colspan="4">No PRs.</td></tr>{{end}}</table>
+{{if .Direct}}<p>Direct commits:</p><ul>{{range .Direct}}<li><code>{{.}}</code></li>{{end}}</ul>{{end}}
+{{end}}
 <h2>Steps</h2>
 <table id="steps"><tr><th>Step</th><th>Result</th><th>Details</th></tr>
 {{range .Steps}}<tr><td>{{if .Log}}<a href="/runs/{{$.ID}}/files/{{.Log}}">{{.Name}}</a>{{else}}{{.Name}}{{end}}</td>
