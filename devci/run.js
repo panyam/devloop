@@ -56,19 +56,67 @@ if (hl) hl.onclick = async () => {
   const body = await res.json();
   out.innerHTML = body.error ? h(body.error) : 'Queued <a href="/runs/' + body.id + '">run #' + body.id + "</a>.";
 };
-// Failed steps show their log's last 40 lines.
-for (const pre of document.querySelectorAll("pre.tail")) {
-  fetch(pre.dataset.log).then(r => r.text()).then(t => { pre.textContent = t.trimEnd().split("\n").slice(-40).join("\n"); pre.scrollTop = pre.scrollHeight; });
-}
+// Panes: the hash picks one. #summary, #output, or a step's name with an optional :L<n> line.
+const panes = {summary: document.getElementById("pane-summary"), output: document.getElementById("pane-output"), step: document.getElementById("pane-step")};
+const stepLog = document.getElementById("step-log"), logs = {};
+const navLinks = () => [...document.querySelectorAll("#side a[data-pane]")];
+const show = async hash => {
+  const [name, line] = decodeURIComponent(hash.replace(/^#/, "")).split(":L");
+  const link = navLinks().find(a => a.dataset.pane === "step" ? a.dataset.step === name : a.dataset.pane === name);
+  const pane = link ? link.dataset.pane : "summary";
+  for (const [k, el] of Object.entries(panes)) el.hidden = k !== pane;
+  for (const a of navLinks()) a.classList.toggle("on", a === link || (!link && a.dataset.pane === "summary"));
+  if (pane === "output") log.scrollTop = log.scrollHeight;
+  if (pane !== "step") return;
+  document.getElementById("step-name").textContent = name;
+  document.getElementById("step-details").textContent = link.dataset.details || "";
+  const raw = document.getElementById("step-raw"), file = link.dataset.log;
+  raw.hidden = !file;
+  if (!file) {
+    stepLog.innerHTML = '<p class="note">This step has no log. ci.sh writes one to <code>$LOCAL_CI_ARTIFACTS/' + h(name) + ".log</code>.</p>";
+    return;
+  }
+  raw.href = "/runs/" + RUN + "/files/" + file;
+  stepLog.dataset.step = name;
+  stepLog.innerHTML = '<p class="note">Loading…</p>';
+  logs[name] = logs[name] || fetch(raw.href).then(r => r.ok ? r.text() : Promise.reject(r.statusText));
+  try {
+    const text = await logs[name];
+    if (stepLog.dataset.step !== name) return;
+    stepLog.innerHTML = text ? logRows(text, name) : '<p class="note">The log is empty.</p>';
+  } catch (e) {
+    stepLog.innerHTML = '<p class="note">Could not read ' + h(file) + ": " + h(String(e)) + "</p>";
+    return;
+  }
+  if (line) {
+    const row = document.getElementById(name + ":L" + line);
+    if (row) { row.classList.add("hl"); row.scrollIntoView({block: "center"}); }
+  } else if (link.classList.contains("failed") && stepLog.lastElementChild) {
+    // A failure usually shows at the end, as the old page's last 40 lines did.
+    stepLog.lastElementChild.scrollIntoView({block: "end"});
+  }
+};
+addEventListener("hashchange", () => show(location.hash));
+// With no hash, a failed run opens on its first failed step.
+const firstFailed = document.querySelector('#side a[data-pane="step"].failed');
+show(location.hash || (state.className === "failed" && firstFailed ? "#" + firstFailed.dataset.step : "#summary"));
 // While it runs, the step table follows /steps.
 if (!document.body.dataset.done) {
   const steps = document.getElementById("steps");
   const esc = s => s.replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"})[c]);
+  const nav = document.getElementById("step-nav");
   const poll = setInterval(() => fetch("/runs/" + RUN + "/steps").then(r => r.json()).then(list => {
-    steps.innerHTML = "<tr><th>Step</th><th>Result</th><th>Details</th></tr>" + (list || []).map(s =>
-      "<tr><td>" + (s.log ? '<a href="/runs/' + RUN + '/files/' + esc(s.log) + '">' + esc(s.name) + "</a>" : esc(s.name)) +
+    list = list || [];
+    steps.innerHTML = "<tr><th>Step</th><th>Result</th><th>Details</th><th>Log</th></tr>" + list.map(s =>
+      '<tr><td><a href="#' + esc(s.name) + '">' + esc(s.name) + "</a>" +
       '</td><td class="' + (s.passed ? "passed" : "failed") + '">' + (s.passed ? "pass" : "FAIL") +
-      "</td><td>" + esc(s.details || "") + "</td></tr>").join("");
+      "</td><td>" + esc(s.details || "") + "</td><td>" +
+      (s.log ? '<a href="/runs/' + RUN + '/files/' + esc(s.log) + '">' + esc(s.log) + "</a>" : "") + "</td></tr>").join("");
+    const current = decodeURIComponent(location.hash.replace(/^#/, "")).split(":L")[0];
+    nav.innerHTML = list.length ? list.map(s =>
+      '<a href="#' + esc(s.name) + '" data-pane="step" data-step="' + esc(s.name) + '" data-log="' + esc(s.log || "") +
+      '" data-details="' + esc(s.details || "") + '" class="' + (s.passed ? "passed" : "failed") + (s.name === current ? " on" : "") + '" title="' + esc(s.name) + '"><span class="mark">' +
+      (s.passed ? "✓" : "✗") + '</span><span class="nm">' + esc(s.name) + '</span><span class="dur">' + esc(s.duration || "") + "</span></a>").join("") : '<p class="none">No steps yet.</p>';
   }), 3000);
   es.addEventListener("done", () => clearInterval(poll));
 }

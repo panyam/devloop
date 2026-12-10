@@ -63,3 +63,44 @@ func TestLogViewJS(t *testing.T) {
 		t.Fatalf("logview.test.js: %v\n%s", err, out)
 	}
 }
+
+func TestRunPageSidebar(t *testing.T) {
+	_, page := getRunPage(t, "0")
+	for _, want := range []string{
+		`<a href="#summary" data-pane="summary">Summary</a>`,
+		`<a href="#output" data-pane="output">Run output</a>`,
+		`<a href="#build" data-pane="step" data-step="build" data-log="build.log" data-details="1s" class="passed" title="build"><span class="mark">✓</span><span class="nm">build</span><span class="dur">1s</span></a>`,
+		`<section id="pane-output" hidden>`,
+		`<pre id="log"></pre></section>`,
+		`<section id="pane-step" hidden>`,
+		"function logRows(",
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("run page lacks %q", want)
+		}
+	}
+	if strings.Contains(page, "Last 40 lines") {
+		t.Error("run page still has the failed steps' tails")
+	}
+}
+
+func TestRunPageFailedStep(t *testing.T) {
+	var b strings.Builder
+	v := &runView{Job: Job{ID: 3, State: Failed}, Steps: []Step{
+		{Name: "versions", Passed: true, Details: "1s", Duration: "1s"},
+		{Name: "go", Passed: false, Details: "29s. Log: /x/go.log", Log: "go.log", Duration: "29s"},
+		{Name: "lint", Passed: false},
+	}}
+	if err := runPage.Execute(&b, v); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`data-step="go" data-log="go.log" data-details="29s. Log: /x/go.log" class="failed" title="go"><span class="mark">✗</span><span class="nm">go</span><span class="dur">29s</span>`,
+		`data-step="lint" data-log="" data-details="" class="failed" title="lint"><span class="mark">✗</span><span class="nm">lint</span><span class="dur"></span>`,
+		`<span id="state" class="failed">failed</span>`,
+	} {
+		if !strings.Contains(b.String(), want) {
+			t.Errorf("failed run page lacks %q", want)
+		}
+	}
+}
