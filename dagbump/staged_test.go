@@ -101,20 +101,23 @@ func TestTagOnlyNotes(t *testing.T) {
 	}
 }
 
-func TestNewestRelease(t *testing.T) {
+func TestReleaseBefore(t *testing.T) {
 	tags := []string{"v0.2.0", "v0.10.0", "v0.11.0-rc.1", "ext/a/v0.12.0", "latest", "v0.9.0"}
-	if got := newestRelease(tags, ""); got != "v0.10.0" {
-		t.Errorf("root: %q", got)
+	stable := stableReleases(tags, "")
+	if got := strings.Join(stable, " "); got != "v0.2.0 v0.10.0 v0.9.0" {
+		t.Errorf("stable root releases: %q", got)
 	}
-	if got := newestRelease(tags, "ext/a"); got != "ext/a/v0.12.0" {
+	for v, want := range map[string]string{"v0.11.0": "v0.10.0", "v0.10.0": "v0.9.0", "v0.2.0": ""} {
+		if got := releaseBefore(stable, "", v); got != want {
+			t.Errorf("before %s: %q, want %q", v, got, want)
+		}
+	}
+	if got := releaseBefore(stableReleases(tags, "ext/a"), "ext/a", "v0.13.0"); got != "ext/a/v0.12.0" {
 		t.Errorf("ext/a: %q", got)
-	}
-	if got := newestRelease(tags, "ext/b"); got != "" {
-		t.Errorf("ext/b: %q", got)
 	}
 }
 
-func TestLatestRelease(t *testing.T) {
+func TestReleases(t *testing.T) {
 	f := newPRFixture(t)
 	g, err := BuildGraph(f.m)
 	must(t, err)
@@ -123,7 +126,7 @@ func TestLatestRelease(t *testing.T) {
 
 	p.Remote = "github.com/acme/base"
 	f.set(t, "releases", "v0.1.0\nv0.0.9")
-	if got, err := forgeFor(p).LatestRelease(p, ""); err != nil || got != "v0.1.0" {
+	if got, err := forgeFor(p).Releases(p, ""); err != nil || strings.Join(got, " ") != "v0.1.0 v0.0.9" {
 		t.Errorf("GitHub: %q, %v", got, err)
 	}
 	if f.calls(t, "release list --exclude-drafts --exclude-pre-releases") != 1 {
@@ -137,7 +140,7 @@ func TestLatestRelease(t *testing.T) {
 	p = u.Project
 	p.Remote = "gitlab.com/acme/base"
 	gl.set(t, "releases", `[{"tag_name":"v0.3.0-rc.1"},{"tag_name":"v0.2.0"}]`)
-	if got, err := forgeFor(p).LatestRelease(p, ""); err != nil || got != "v0.2.0" {
+	if got, err := forgeFor(p).Releases(p, ""); err != nil || strings.Join(got, " ") != "v0.2.0" {
 		t.Errorf("GitLab: %q, %v", got, err)
 	}
 }
@@ -195,13 +198,20 @@ func TestPublishOlderTagAndRefusals(t *testing.T) {
 	_, _, err = f.releaseWith(t, ReleaseOptions{NextPatch: true, NoForgeRelease: true})
 	must(t, err)
 
+	_, err = f.publish(t, "")
+	must(t, err)
 	_, err = f.publish(t, "v0.1.1")
 	must(t, err)
-	if f.calls(t, "release create v0.1.1 ") != 1 || f.calls(t, "release create v0.1.2") != 0 {
+	if f.calls(t, "release create v0.1.1 ") != 1 || f.calls(t, "release create v0.1.2 ") != 1 {
 		t.Errorf("gh calls:\n%s", readText(t, f.log))
 	}
 	if notes := readText(t, f.state+"/notes"); !strings.Contains(notes, "fix: something") || strings.Contains(notes, "fix: later") {
 		t.Errorf("v0.1.1 notes:\n%s", notes)
+	}
+	out, err := f.publish(t, "v0.1.1")
+	must(t, err)
+	if f.calls(t, "release create v0.1.1 ") != 1 || !strings.Contains(out, "v0.1.1 already has a GitHub release") {
+		t.Errorf("republishing an older release: output:\n%s", out)
 	}
 
 	sh(t, f.dir, "git tag -a v0.1.3 -m v0.1.3")

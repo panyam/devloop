@@ -4,9 +4,8 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
-
-	"golang.org/x/mod/semver"
 )
 
 var githubMerge = regexp.MustCompile(`^Merge pull request (#\d+) from `)
@@ -112,8 +111,8 @@ func (o ReleaseOptions) changelogNotes(notes string) string {
 // (NoForgeRelease) already pushed, which starts the workflows that run on
 // a published release. The version is opts.Version, or the unit's latest
 // tag. The notes list the PRs and commits since the unit's newest
-// published release. With no earlier release, or nothing to list, they
-// are the tag's annotation. Then it runs publishSteps as a resume does,
+// published release below that version. With no earlier release, or
+// nothing to list, they are the tag's annotation. Then it runs publishSteps as a resume does,
 // so an npm package already published and a release that already exists
 // are left alone. It refuses a tag that origin lacks, and a unit whose
 // publish.github_release is false.
@@ -142,17 +141,18 @@ func (g *Graph) Publish(u *Unit, r *Runner, opts ReleaseOptions) (*ReleasePlan, 
 		return nil, err
 	}
 	prefix := strings.TrimSuffix(strings.TrimSuffix(tag, v), "/")
-	prev, err := forgeFor(p).LatestRelease(p, prefix)
+	releases, err := forgeFor(p).Releases(p, prefix)
 	if err != nil {
 		return nil, err
 	}
+	prev := releaseBefore(releases, prefix, v)
 	fmt.Fprintf(r.Out, "publish %s %s (previous release: %s)\n", u.Name, tag, dashIfEmpty(prev))
-	if prev == tag {
+	if slices.Contains(releases, tag) {
 		r.Note("%s already has a %s release", tag, forgeFor(p).Name())
 		return rp, nil
 	}
 	notes := ""
-	if prev != "" && semver.Compare(strings.TrimPrefix(strings.TrimPrefix(prev, prefix), "/"), v) < 0 {
+	if prev != "" {
 		if notes, err = writeChangeNotes(u, prev, tag); err != nil {
 			return nil, err
 		}
