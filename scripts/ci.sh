@@ -19,6 +19,7 @@ failed=0
 # step <name> <command...>: runs it with its output in the log folder, and prints one line.
 step() {
   local name=$1; shift
+  echo "ci: $name start"
   local start=$SECONDS
   if "$@" >"$log_dir/$name.log" 2>&1; then
     echo "ci: $name pass, $((SECONDS - start))s"
