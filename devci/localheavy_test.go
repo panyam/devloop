@@ -2,6 +2,11 @@ package serve
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
@@ -92,5 +97,52 @@ func TestHeavyUploadsSARIF(t *testing.T) {
 	}
 	if light, _ := q.Job(light.ID); light.SARIF != nil {
 		t.Error("a light run uploaded SARIF")
+	}
+}
+
+func TestHeavyLocalEndpoint(t *testing.T) {
+	f := newFixture(t)
+	t.Setenv("PINNED_LOG", t.TempDir()+"/pinned.log")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	q := f.queue(ctx, Options{})
+	srv := httptest.NewServer(Handler(q))
+	defer srv.Close()
+	sha := f.commit("main", map[string]string{"code": "0", "sarif": "", "scripts/local-ci": heavyPinned, "Makefile": "ci-heavy:\n\t@true\n"})
+	light := waitFor(t, q, f.enqueue(q, sha, "main").ID, Passed)
+
+	post := func(ct string) (int, map[string]any) {
+		resp, err := http.Post(fmt.Sprintf("%s/runs/%d/heavy-local", srv.URL, light.ID), ct, strings.NewReader("{}"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var m map[string]any
+		json.NewDecoder(resp.Body).Decode(&m)
+		return resp.StatusCode, m
+	}
+	if code, _ := post("text/plain"); code != http.StatusUnsupportedMediaType {
+		t.Errorf("text/plain = %d, want 415", code)
+	}
+	code, body := post("application/json")
+	id, _ := body["id"].(float64)
+	if code != 200 || id == 0 {
+		t.Fatalf("heavy-local = %d %v", code, body)
+	}
+	waitFor(t, q, int(id), Passed)
+	get := func(path string) string {
+		resp, err := http.Get(srv.URL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return string(b)
+	}
+	if page := get(fmt.Sprintf("/runs/%d", light.ID)); !strings.Contains(page, `id="heavy-local"`) || !strings.Contains(page, fmt.Sprintf(`Heavy run <a href="/runs/%d">#%d</a> <span class="passed">passed`, int(id), int(id))) {
+		t.Errorf("the light run's page lacks the button or its heavy run: %s", page)
+	}
+	if page := get(fmt.Sprintf("/runs/%d", int(id))); !strings.Contains(page, "A heavy run") || !strings.Contains(page, "Uploaded to code scanning: <code>codeql/go.sarif</code>") || strings.Contains(page, `id="heavy-local"`) {
+		t.Errorf("the heavy run's page: %s", page)
 	}
 }

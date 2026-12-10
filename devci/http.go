@@ -32,6 +32,7 @@ import (
 //	GET  /runs/{id}/release the PRs and direct commits a release commit ships (see Release)
 //	GET  /runs/{id}/heavy the release workflows at the run's commit (see Heavy)
 //	POST /runs/{id}/heavy {"workflows": [...]} dispatches those on the run's branch
+//	POST /runs/{id}/heavy-local runs make ci-heavy here on the run's commit (see RunHeavyHere)
 //
 // It answers only requests addressed to a loopback name (see allowedHosts), so a web page can't
 // reach it by pointing its own domain at 127.0.0.1. /enqueue also requires a JSON Content-Type,
@@ -143,6 +144,23 @@ func Handler(q *Queue) http.Handler {
 		}
 		json.NewEncoder(w).Encode(map[string]any{"started": started})
 	})
+	mux.HandleFunc("POST /runs/{id}/heavy-local", func(w http.ResponseWriter, r *http.Request) {
+		if !jsonBody(w, r) {
+			return
+		}
+		j, ok := jobFor(q, w, r)
+		if !ok {
+			return
+		}
+		h, err := q.RunHeavyHere(j.ID)
+		w.Header().Set("Content-Type", "application/json")
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+			return
+		}
+		json.NewEncoder(w).Encode(map[string]any{"id": h.ID, "state": h.State})
+	})
 	mux.HandleFunc("GET /runs/{id}/files", func(w http.ResponseWriter, r *http.Request) {
 		j, ok := jobFor(q, w, r)
 		if !ok {
@@ -240,10 +258,16 @@ type runView struct {
 	Shown   []Check
 	Skipped int
 	Release *Release // set when a tag points at the commit
+	Heavy   []Job    // heavy runs of the same commit, newest first
 }
 
 func newRunView(q *Queue, j Job) *runView {
 	v := &runView{Job: j, Steps: Steps(j), Files: files(j), Release: q.Release(j)}
+	for _, o := range q.Jobs() {
+		if o.Kind == KindHeavy && o.Repo == j.Repo && o.SHA == j.SHA && o.ID != j.ID {
+			v.Heavy = append(v.Heavy, o)
+		}
+	}
 	for _, c := range j.Checks {
 		if c.State == "skipped" {
 			v.Skipped++
@@ -384,6 +408,10 @@ var runPage = template.Must(template.New("run").Funcs(funcs).Parse(`<!DOCTYPE ht
 <p>Branch <code>{{.Branch}}</code>, <span id="state" class="{{.State}}">{{.State}}</span>
 {{if .SupersededBy}}by <code>{{short .SupersededBy}}</code>{{end}} {{if .Err}}: {{.Err}}{{end}}</p>
 {{if eq .Kind "main"}}<p>The daemon started this run: it's a new head of <code>{{.Branch}}</code>.</p>{{end}}
+{{if eq .Kind "heavy"}}<p>A heavy run: <code>make ci-heavy</code> on this commit, posting <code>ci/local-heavy</code>.</p>
+{{if .SARIF}}<p>Uploaded to code scanning: {{range .SARIF}}<code>{{.}}</code> {{end}}(<a href="https://github.com/{{.Repo}}/security/code-scanning">alerts</a>)</p>{{end}}
+{{if .SARIFErr}}<p class="failed">Code scanning upload failed: {{.SARIFErr}}</p>{{end}}{{end}}
+{{if .CheckErr}}<p class="failed">Check run: {{.CheckErr}}</p>{{end}}
 {{range .PRs}}<p>PR <a href="{{.URL}}">#{{.Number}} {{.Title}}</a>, <span class="pr-{{.State}}">{{.State}}</span></p>{{end}}
 {{with .Tagged}}<p>make tag-next: {{if .Tags}}tagged {{range .Tags}}<a href="https://github.com/{{$.Repo}}/releases/tag/{{.}}"><code>{{.}}</code></a> {{end}}on <a href="https://github.com/{{$.Repo}}/commit/{{.Commit}}"><code>{{short .Commit}}</code></a>{{end}}{{if .Note}} {{.Note}}{{end}}{{if .Log}} (<a href="/runs/{{$.ID}}/files/tag-next.log">log</a>){{end}}</p>{{end}}
 {{if .Tags}}<p>Tags {{range .Tags}}<a href="https://github.com/{{$.Repo}}/releases/tag/{{.}}"><code>{{.}}</code></a> {{end}}</p>{{end}}
@@ -409,6 +437,10 @@ var runPage = template.Must(template.New("run").Funcs(funcs).Parse(`<!DOCTYPE ht
 {{else}}<tr><td>None{{if .Skipped}} besides the skipped ones{{end}}.</td></tr>{{end}}</table>
 {{if .Skipped}}<p class="check-skipped">{{.Skipped}} skipped, such as test jobs that skip in local mode.</p>{{end}}
 <h2>Heavy checks</h2>
+{{if ne .Kind "heavy"}}<p>Here: <button id="heavy-local">Run heavy here</button> runs <code>make ci-heavy</code> on this commit on this machine and posts <code>ci/local-heavy</code>.
+A release's <code>local-heavy-gate</code> job skips GitHub's heavy jobs when that's green. <span id="heavy-local-result"></span></p>
+{{range .Heavy}}<p>Heavy run <a href="/runs/{{.ID}}">#{{.ID}}</a> <span class="{{.State}}">{{.State}}</span></p>{{end}}{{end}}
+<p>On GitHub:</p>
 <div id="heavy"><p>Reading the release workflows…</p></div>
 <h2>Artifacts</h2>
 <ul id="files">{{range .Files}}<li><a href="/runs/{{$.ID}}/files/{{.Path}}">{{.Path}}</a> ({{.Size}} bytes)</li>
@@ -441,6 +473,13 @@ fetch("/runs/{{.ID}}/heavy").then(async r => {
     out.textContent = (body.started && body.started.length ? "Started " + body.started.join(", ") + ". " : "") + (body.error || "Reload in a minute for their results.");
   };
 });
+const hl = document.getElementById("heavy-local");
+if (hl) hl.onclick = async () => {
+  const out = document.getElementById("heavy-local-result");
+  const res = await fetch("/runs/{{.ID}}/heavy-local", {method: "POST", headers: {"Content-Type": "application/json"}, body: "{}"});
+  const body = await res.json();
+  out.innerHTML = body.error ? h(body.error) : 'Queued <a href="/runs/' + body.id + '">run #' + body.id + "</a>.";
+};
 // Failed steps show their log's last 40 lines.
 for (const pre of document.querySelectorAll("pre.tail")) {
   fetch(pre.dataset.log).then(r => r.text()).then(t => { pre.textContent = t.trimEnd().split("\n").slice(-40).join("\n"); pre.scrollTop = pre.scrollHeight; });
