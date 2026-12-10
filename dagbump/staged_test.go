@@ -28,6 +28,9 @@ func TestNextPatch(t *testing.T) {
 	if got := gitOut(t, f.bare, "tag", "-l"); got != "v0.1.0\nv0.1.1" {
 		t.Fatalf("remote tags = %q", got)
 	}
+	if got := gitOut(t, f.dir, "tag", "-l", "--format=%(contents)", "v0.1.1"); got != "v0.1.1" {
+		t.Errorf("a release with a forge release got generated notes: %q", got)
+	}
 
 	rp, out, err := f.releaseWith(t, ReleaseOptions{NextPatch: true})
 	if err != nil || rp != nil {
@@ -72,5 +75,28 @@ func TestNoGitHubReleaseMakePath(t *testing.T) {
 	must(t, err)
 	if strings.Contains(out.String(), "gh release") || !strings.Contains(out.String(), "git push origin v0.1.1") {
 		t.Errorf("dry run:\n%s", out)
+	}
+}
+
+func TestTagOnlyNotes(t *testing.T) {
+	f := newPRFixture(t)
+	commitFile(t, f.dir, "CHANGELOG.md", "# Changes")
+	sh(t, f.dir, `git checkout -q -b feat && echo x > feat.go && git add feat.go && git commit -q -m "feat: inner commit" &&
+		git checkout -q main && git merge -q --no-ff feat -m "Merge pull request #12 from acme/feat" -m "Add foo" &&
+		echo y > g.go && git add g.go && git commit -q -m "release: not counted"`)
+	_, _, err := f.releaseWith(t, ReleaseOptions{NextPatch: true, NoForgeRelease: true})
+	must(t, err)
+	want := "## Merged\n\n- #12 Add foo\n\n## Commits\n\n"
+	got := gitOut(t, f.dir, "tag", "-l", "--format=%(contents)", "v0.1.1")
+	if !strings.HasPrefix(got, want) || !strings.Contains(got, "- fix: something (") || !strings.Contains(got, "- # Changes (") {
+		t.Errorf("annotation:\n%s", got)
+	}
+	for _, not := range []string{"inner commit", "release: not counted"} {
+		if strings.Contains(got, not) {
+			t.Errorf("annotation lists %q:\n%s", not, got)
+		}
+	}
+	if cl := gitOut(t, f.dir, "show", "v0.1.1:CHANGELOG.md"); cl != "# Changes" {
+		t.Errorf("generated notes went into the changelog:\n%s", cl)
 	}
 }

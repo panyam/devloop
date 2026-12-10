@@ -712,6 +712,10 @@ type ReleaseOptions struct {
 	// published release do not run. Workflows on a tag push still do.
 	// dagbump publish creates the release later.
 	NoForgeRelease bool
+
+	// generatedNotes marks notes dagbump wrote from git: they go on the
+	// tag but not into the changelog.
+	generatedNotes bool
 }
 
 // ReleasePlan is what Release will tag.
@@ -762,6 +766,16 @@ func (g *Graph) Release(u *Unit, r *Runner, opts ReleaseOptions) (*ReleasePlan, 
 		}
 		if _, err := os.Stat(notes); err != nil {
 			return nil, err
+		}
+	} else if base := p.baseTag(u); opts.NoForgeRelease && base != "" {
+		// A tag-only release has no notes to hand, so its annotation lists
+		// the PRs and commits since the last tag.
+		if notes, err = writeChangeNotes(u, base, "HEAD"); err != nil {
+			return nil, err
+		}
+		if notes != "" {
+			defer os.Remove(notes)
+			opts.generatedNotes = true
 		}
 	}
 	r.Env = append(r.Env, "V="+v, "NOTES="+notes)
@@ -1082,7 +1096,7 @@ func (g *Graph) releaseNative(u *Unit, r *Runner, rp *ReleasePlan, notes string,
 	}
 
 	// 3. notes into the repo, hooks, then the release commit
-	if err := writeNotes(u, r, v, notes); err != nil {
+	if err := writeNotes(u, r, v, opts.changelogNotes(notes)); err != nil {
 		return err
 	}
 	for _, h := range c.Hooks.PreTag {
@@ -1343,7 +1357,7 @@ func (g *Graph) releaseMake(u *Unit, r *Runner, v, notes string, opts ReleaseOpt
 			return nil, err
 		}
 	}
-	if err := writeNotes(u, r, v, notes); err != nil {
+	if err := writeNotes(u, r, v, opts.changelogNotes(notes)); err != nil {
 		return nil, err
 	}
 	if err := r.Step(p.Dir, "git add -u && git diff --cached --quiet || git commit -q -m "+shellQuote("release: "+v)); err != nil {
