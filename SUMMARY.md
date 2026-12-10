@@ -168,7 +168,9 @@ it. `plan --vuln` seeds a plan from govulncheck and npm, pnpm
 or yarn audit findings, and `apply` runs a check step after each dependency update. Repos can
 share config through `extends:` presets, and the manifest can set release windows, freezes and
 per-host tokens. Releases and PR mode reach GitHub through `gh` and GitLab through `glab`, behind
-one `Forge` interface. User docs are in `cmd/dagbump/README.md`.
+one `Forge` interface. A release can also run in two stages: `release --next-patch
+--no-github-release` tags each green merge, and `publish` later creates the forge release that
+starts the heavy release workflows. User docs are in `cmd/dagbump/README.md`.
 
 ## 8. forgemirror
 
