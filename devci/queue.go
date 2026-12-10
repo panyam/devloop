@@ -26,6 +26,7 @@ const (
 	Failed     = "failed"
 	Superseded = "superseded" // a newer push to the same branch replaced it
 	Errored    = "error"      // it couldn't run; Err says why
+	Skipped    = "skipped"    // it didn't need to run; Err says why
 )
 
 // Context is the commit status context the queue posts, the same one local-ci.sh posts.
@@ -87,6 +88,8 @@ type GitHub interface {
 	BranchHead(repo, branch string) (string, error)
 	// Dispatch starts a workflow_dispatch run of the workflow file on ref.
 	Dispatch(repo, workflow, ref string) error
+	// Mode returns the repo's CI_MODE variable, empty when it's unset.
+	Mode(repo string) (string, error)
 }
 
 // Options configure a Queue. Zero values take the defaults.
@@ -115,6 +118,7 @@ type Queue struct {
 	cancel map[int]context.CancelFunc // running and waiting jobs
 	wg     sync.WaitGroup
 	base   context.Context // Start's, which jobs enqueued over HTTP run under
+	watch  watchState
 }
 
 // New makes a queue and loads the jobs from Root's state.json. Call Start to run them.

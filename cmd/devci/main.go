@@ -36,6 +36,7 @@ func main() {
 	addr := flag.String("addr", "127.0.0.1:7317", "where to listen; loopback only")
 	workers := flag.Int("workers", 3, "runs at once")
 	keep := flag.Int("keep", 500, "finished runs to keep; older ones go with their logs and artifacts")
+	watchEvery := flag.Duration("watch-every", time.Minute, "how often to check local-mode repos' default branches for new heads; 0 turns it off")
 	root := flag.String("root", filepath.Join(cache, "local-ci", "serve"), "state, logs and worktrees")
 	var runnerRoots []string
 	flag.Func("runner-root", "a folder whose local-ci.sh may run; repeatable. Default "+filepath.Join(cache, "ci-actions")+". Add a ci-actions checkout to test it with LOCAL_CI_HOME", func(v string) error {
@@ -57,6 +58,9 @@ func main() {
 		log.Fatal(err)
 	}
 	q.Start(ctx)
+	if *watchEvery > 0 {
+		q.Watch(ctx, *watchEvery)
+	}
 	srv := &http.Server{Addr: *addr, Handler: serve.Handler(q), ReadHeaderTimeout: 10 * time.Second}
 	go func() {
 		<-ctx.Done()

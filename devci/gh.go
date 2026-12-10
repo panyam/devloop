@@ -119,3 +119,23 @@ func (GH) Dispatch(repo, workflow, ref string) error {
 	}
 	return nil
 }
+
+// Mode reads the repo's CI_MODE variable. A repo without one answers 404, which is github mode.
+func (GH) Mode(repo string) (string, error) {
+	var v struct {
+		Value string `json:"value"`
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "gh", "api", "repos/"+repo+"/actions/variables/CI_MODE").Output()
+	if err != nil {
+		if strings.Contains(string(out), "Not Found") {
+			return "", nil
+		}
+		return "", fmt.Errorf("reading %s's CI_MODE: %w", repo, err)
+	}
+	if err := json.Unmarshal(out, &v); err != nil {
+		return "", err
+	}
+	return v.Value, nil
+}
