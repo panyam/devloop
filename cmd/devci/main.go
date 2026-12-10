@@ -28,7 +28,9 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/panyam/devloop/dagbump"
 	"github.com/panyam/devloop/devci"
+	"github.com/panyam/devloop/devci/tree"
 )
 
 const usage = "usage: devci install|status|stop|serve [flags]"
@@ -88,7 +90,7 @@ func agent(cache, root, url string) *devci.Agent {
 	exe, _ := os.Executable()
 	return &devci.Agent{
 		Exe: exe, Bin: filepath.Join(root, "bin", "devci"), Root: root, RunnerRoot: filepath.Join(cache, "ci-actions"),
-		Agents: agents, Path: os.Getenv("PATH"), Domain: fmt.Sprintf("gui/%d", os.Getuid()), URL: url, Out: os.Stdout,
+		Agents: agents, Path: os.Getenv("PATH"), Manifest: dagbump.DefaultManifestPath(), Domain: fmt.Sprintf("gui/%d", os.Getuid()), URL: url, Out: os.Stdout,
 		Launchctl: func(args ...string) error { return exec.Command("launchctl", args...).Run() },
 	}
 }
@@ -141,6 +143,8 @@ func serve(cache, defaultRoot string, args []string) {
 	url := fs.String("url", "http://localci:7317", "where the dashboard answers, for check runs' details links")
 	watchEvery := fs.Duration("watch-every", time.Minute, "how often to check local-mode repos' default branches for new heads; 0 turns it off")
 	root := fs.String("root", defaultRoot, "state, logs and worktrees")
+	manifest := fs.String("manifest", dagbump.DefaultManifestPath(), "dagbump's manifest, for /tree ($DAGBUMP_MANIFEST)")
+	treeEvery := fs.Duration("tree-every", time.Minute, "how often /tree rereads dagbump's graph from the clones")
 	var runnerRoots []string
 	fs.Func("runner-root", "a folder whose local-ci.sh may run; repeatable. Default "+filepath.Join(cache, "ci-actions")+". Add a ci-actions checkout to test it with LOCAL_CI_HOME", func(v string) error {
 		runnerRoots = append(runnerRoots, v)
@@ -169,7 +173,15 @@ func serve(cache, defaultRoot string, args []string) {
 	if *watchEvery > 0 {
 		q.Watch(ctx, *watchEvery)
 	}
-	srv := &http.Server{Addr: *addr, Handler: devci.Handler(q), ReadHeaderTimeout: 10 * time.Second}
+	// /tree draws dagbump's graph with each repo's CI. The graph rebuilds every scan interval.
+	t := &tree.Server{Runs: q, Manifest: *manifest}
+	go t.Every(*treeEvery, ctx.Done())
+	mux := http.NewServeMux()
+	mux.Handle("/tree", devci.Guard(t.Handler()))
+	mux.Handle("/tree.json", devci.Guard(t.Handler()))
+	mux.Handle("/tree/", devci.Guard(t.Handler()))
+	mux.Handle("/", devci.Handler(q))
+	srv := &http.Server{Addr: *addr, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
 	go func() {
 		<-ctx.Done()
 		shut, cancel := context.WithTimeout(context.Background(), 5*time.Second)

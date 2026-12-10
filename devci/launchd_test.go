@@ -54,7 +54,7 @@ func TestAgentInstallReplacesLocalCIServe(t *testing.T) {
 	var out strings.Builder
 	a := &Agent{
 		Exe: exe, Bin: filepath.Join(dir, "root", "bin", "devci"), Root: filepath.Join(dir, "root"),
-		RunnerRoot: "/cache/ci-actions", Agents: agents, Path: "/usr/bin:/a&b", Domain: "gui/501",
+		RunnerRoot: "/cache/ci-actions", Manifest: "/dot/dagbump.yml", Agents: agents, Path: "/usr/bin:/a&b", Domain: "gui/501",
 		URL: health.URL, Out: &out, Launchctl: l.run, Wait: time.Millisecond,
 	}
 	if err := a.Install(); err != nil {
@@ -75,7 +75,7 @@ func TestAgentInstallReplacesLocalCIServe(t *testing.T) {
 		t.Error("local-ci-serve's plist is still there")
 	}
 	plist, _ := os.ReadFile(filepath.Join(agents, Label+".plist"))
-	for _, s := range []string{"<string>" + a.Bin + "</string>\n    <string>serve</string>", "<string>/usr/bin:/a&amp;b</string>", "<string>/cache/ci-actions</string>"} {
+	for _, s := range []string{"<string>" + a.Bin + "</string>\n    <string>serve</string>", "<string>/usr/bin:/a&amp;b</string>", "<string>/cache/ci-actions</string>", "<string>-manifest</string><string>/dot/dagbump.yml</string>"} {
 		if !strings.Contains(string(plist), s) {
 			t.Errorf("plist lacks %q:\n%s", s, plist)
 		}

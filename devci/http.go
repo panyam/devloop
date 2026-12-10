@@ -528,7 +528,7 @@ pre.tail{max-height:20em}summary{cursor:pointer;color:#555}
 var listPage = template.Must(template.New("list").Funcs(funcs).Parse(`{{define "tags"}}{{range rootTags .}}<code>{{.}}</code> {{end}}{{with moduleTags .}}<span class="more" title="{{join . ", "}}">+{{len .}} module tags</span>{{end}}{{end}}<!DOCTYPE html>
 <html><head><title>local-ci serve</title>` + style + listStyle + `</head><body>
 <h1>local-ci serve{{if .Repo}}: {{.Repo}}{{end}}</h1>
-<p><a href="/pipeline{{if .Repo}}?repo={{.Repo}}{{end}}">Pipeline</a>: where each PR is, from light CI to release.{{if .Repo}} <a href="/">All repos</a>{{end}}</p>
+<p><a href="/pipeline{{if .Repo}}?repo={{.Repo}}{{end}}">Pipeline</a>: where each PR is, from light CI to release. <a href="/tree">Tree</a>: every repo in dagbump's graph, with what's unreleased, lagging and running.{{if .Repo}} <a href="/">All repos</a>{{end}}</p>
 <div id="watched">{{if .Watched}}<p class="watched">Watching {{range $i, $w := .Watched}}{{if $i}}, {{end}}<a href="/?repo={{$w.Repo}}">{{$w.Repo}}</a> <code>{{$w.Branch}}</code> at <code>{{short $w.Head}}</code>{{end}}. Checked {{ago .ScannedAt}}.</p>
 {{else}}<p class="watched">Watching no repos yet. A repo is watched once it has a run here and its CI_MODE is local.</p>{{end}}</div>
 <p><input id="filter" type="search" placeholder="Filter runs: repo, branch, commit, PR, tag, state…" autocomplete="off">
