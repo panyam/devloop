@@ -22,15 +22,13 @@ Maintained by /checkpoint: one thread per branch, pruned when the branch merges.
 - 2026-12-09: GitHub Free runs 20 jobs at once per account, and cascade bursts queued jobs for
   10+ minutes. Twelve repos now run image builds, docs, conformance, interop and CodeQL only on a
   published release, and prereleases skip them. Scorecard runs weekly.
-- ci-actions v0.2.1 ships `local-ci-serve`. It runs on this Mac as a launch agent at
-  http://localci:7317. In `CI_MODE=local` the pre-push hook hands it each commit, and it posts
-  `ci/local`. goapplib, servicekit and oneauth are on local-ci, with the hook installed, and all
-  three still run in github mode. goapplib and servicekit pin v0.3.0 (servicekit PR 77, which
-  prints a log for each CI step); oneauth still pins v0.2.1.
-- Next on CI speed, not started: switch those repos to `CI_MODE=local`, dev prerelease tags
-  (`vX.Y.Z-dev.N`) from dagbump, and npm publishes of prereleases under the `dev` dist-tag
-  (ci-actions npm-publish and goapplib `publish.yml`).
-- This run: merged PR 92; dropped the PR 80 and PR 89 notes, since both merged.
+- local-ci (panyam/ci-actions v0.5.0) runs CI on this Mac through local-ci-serve
+  (http://localci:7317): it watches main, posts check runs, shows /pipeline. goapplib,
+  servicekit and oneauth run in `CI_MODE=local` (v0.5.0 bumps: goapplib 331, servicekit 78,
+  oneauth 605). devloop (PR 93), tlex, goutils, gocurrent, templar, megh, massrelay and declaire
+  moved onto local-ci and still run in github mode; switching them waits on the owner's OK.
+  Still to move: mcpkit, chakra, jaala, then agni (parallel groups, Windows on GitHub).
+- This run: merged PR 93 (devloop onto local-ci); merged PR 92; dropped the PR 80 and PR 89 notes, since both merged.
 
 ## Across threads
 
