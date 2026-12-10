@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"html/template"
 	"io"
+	"io/fs"
 	"mime"
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -23,6 +25,9 @@ import (
 //	GET  /                the dashboard
 //	GET  /runs/{id}       one run's page, with its log following live
 //	GET  /runs/{id}/log   the log as text, or as server-sent events with Accept: text/event-stream
+//	GET  /runs/{id}/steps the steps as JSON (see Steps)
+//	GET  /runs/{id}/files every file in the run's artifacts folder as JSON
+//	GET  /runs/{id}/files/{path...}  one of those files
 //
 // It answers only requests addressed to a loopback name (see allowedHosts), so a web page can't
 // reach it by pointing its own domain at 127.0.0.1. /enqueue also requires a JSON Content-Type,
@@ -65,7 +70,43 @@ func Handler(q *Queue) http.Handler {
 			return
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		runPage.Execute(w, j)
+		runPage.Execute(w, &runView{Job: j, Steps: Steps(j), Files: files(j)})
+	})
+	mux.HandleFunc("GET /runs/{id}/steps", func(w http.ResponseWriter, r *http.Request) {
+		j, ok := jobFor(q, w, r)
+		if !ok {
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(Steps(j))
+	})
+	mux.HandleFunc("GET /runs/{id}/files", func(w http.ResponseWriter, r *http.Request) {
+		j, ok := jobFor(q, w, r)
+		if !ok {
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(files(j))
+	})
+	mux.HandleFunc("GET /runs/{id}/files/{path...}", func(w http.ResponseWriter, r *http.Request) {
+		j, ok := jobFor(q, w, r)
+		if !ok || j.Artifacts == "" {
+			if ok {
+				http.NotFound(w, r)
+			}
+			return
+		}
+		// os.Root keeps the path, symlinks included, inside the folder.
+		root, err := os.OpenRoot(j.Artifacts)
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		defer root.Close()
+		if strings.HasSuffix(r.PathValue("path"), ".log") {
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		}
+		http.ServeFileFS(w, r, root.FS(), r.PathValue("path"))
 	})
 	mux.HandleFunc("GET /runs/{id}/log", func(w http.ResponseWriter, r *http.Request) {
 		j, ok := jobFor(q, w, r)
@@ -94,6 +135,38 @@ func Handler(q *Queue) http.Handler {
 
 // allowedHosts are the names the daemon answers to. localci and local-ci need an /etc/hosts line.
 var allowedHosts = map[string]bool{"127.0.0.1": true, "::1": true, "localhost": true, "localci": true, "local-ci": true}
+
+// File is one file in a run's artifacts folder.
+type File struct {
+	Path string `json:"path"` // relative to the folder, with forward slashes
+	Size int64  `json:"size"`
+}
+
+func files(j Job) []File {
+	if j.Artifacts == "" {
+		return nil
+	}
+	var out []File
+	filepath.WalkDir(j.Artifacts, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil || !info.Mode().IsRegular() {
+			return nil
+		}
+		rel, _ := filepath.Rel(j.Artifacts, p)
+		out = append(out, File{Path: filepath.ToSlash(rel), Size: info.Size()})
+		return nil
+	})
+	return out
+}
+
+type runView struct {
+	Job
+	Steps []Step
+	Files []File
+}
 
 func jobFor(q *Queue, w http.ResponseWriter, r *http.Request) (Job, bool) {
 	id, err := strconv.Atoi(r.PathValue("id"))
@@ -203,10 +276,36 @@ var runPage = template.Must(template.New("run").Funcs(funcs).Parse(`<!DOCTYPE ht
 <h1>#{{.ID}} {{.Repo}} <code>{{short .SHA}}</code></h1>
 <p>Branch <code>{{.Branch}}</code>, <span id="state" class="{{.State}}">{{.State}}</span>
 {{if .SupersededBy}}by <code>{{short .SupersededBy}}</code>{{end}} {{if .Err}}: {{.Err}}{{end}}</p>
+<h2>Steps</h2>
+<table id="steps"><tr><th>Step</th><th>Result</th><th>Details</th></tr>
+{{range .Steps}}<tr><td>{{if .Log}}<a href="/runs/{{$.ID}}/files/{{.Log}}">{{.Name}}</a>{{else}}{{.Name}}{{end}}</td>
+<td class="{{if .Passed}}passed{{else}}failed{{end}}">{{if .Passed}}pass{{else}}FAIL{{end}}</td><td>{{.Details}}</td></tr>
+{{if and (not .Passed) .Log}}<tr><td colspan="3"><pre class="tail" data-log="/runs/{{$.ID}}/files/{{.Log}}"></pre></td></tr>{{end}}
+{{else}}<tr><td colspan="3">No steps yet. A step is a <code>ci: &lt;step&gt; pass|FAIL, &lt;details&gt;</code> line.</td></tr>{{end}}
+</table>
+<h2>Artifacts</h2>
+<ul id="files">{{range .Files}}<li><a href="/runs/{{$.ID}}/files/{{.Path}}">{{.Path}}</a> ({{.Size}} bytes)</li>
+{{else}}<li>None. make writes them to <code>$LOCAL_CI_ARTIFACTS</code>.</li>{{end}}</ul>
+<h2>Log</h2>
 <pre id="log"></pre>
 <script>
 const log = document.getElementById("log"), state = document.getElementById("state");
 const es = new EventSource("/runs/{{.ID}}/log");
 es.onmessage = e => { log.textContent += e.data + "\n"; log.scrollTop = log.scrollHeight; };
-es.addEventListener("done", e => { state.textContent = e.data; state.className = e.data; es.close(); });
+// A running page reloads when the run finishes, so the steps and artifacts show in full.
+es.addEventListener("done", e => { es.close(); if (state.textContent !== e.data) location.reload(); });
+// Failed steps show their log's last 40 lines.
+for (const pre of document.querySelectorAll("pre.tail")) {
+  fetch(pre.dataset.log).then(r => r.text()).then(t => { pre.textContent = t.trimEnd().split("\n").slice(-40).join("\n"); });
+}
+{{if not .Done}}// While it runs, the step table follows /steps.
+const steps = document.getElementById("steps");
+const esc = s => s.replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"})[c]);
+const poll = setInterval(() => fetch("/runs/{{.ID}}/steps").then(r => r.json()).then(list => {
+  steps.innerHTML = "<tr><th>Step</th><th>Result</th><th>Details</th></tr>" + (list || []).map(s =>
+    "<tr><td>" + (s.log ? '<a href="/runs/{{.ID}}/files/' + esc(s.log) + '">' + esc(s.name) + "</a>" : esc(s.name)) +
+    '</td><td class="' + (s.passed ? "passed" : "failed") + '">' + (s.passed ? "pass" : "FAIL") +
+    "</td><td>" + esc(s.details || "") + "</td></tr>").join("");
+}), 3000);
+es.addEventListener("done", () => clearInterval(poll));{{end}}
 </script></body></html>`))

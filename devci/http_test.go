@@ -8,6 +8,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -72,6 +74,27 @@ func TestHTTP(t *testing.T) {
 	}
 	if _, page := get(fmt.Sprintf("/runs/%d", j.ID), ""); !strings.Contains(page, `class="passed"`) {
 		t.Errorf("run page lacks its state: %s", page)
+	}
+	if _, steps := get(fmt.Sprintf("/runs/%d/steps", j.ID), ""); !strings.Contains(steps, `"name":"build","passed":true,"details":"1s","log":"build.log"`) {
+		t.Errorf("/steps = %s", steps)
+	}
+	if _, list := get(fmt.Sprintf("/runs/%d/files", j.ID), ""); !strings.Contains(list, `{"path":"build.log","size":6}`) {
+		t.Errorf("/files = %s", list)
+	}
+	if code, body := get(fmt.Sprintf("/runs/%d/files/build.log", j.ID), ""); code != 200 || body != "built\n" {
+		t.Errorf("/files/build.log = %d %q", code, body)
+	}
+	done, _ := q.Job(j.ID)
+	secret := filepath.Join(t.TempDir(), "secret")
+	os.WriteFile(secret, []byte("secret"), 0o644)
+	os.Symlink(secret, filepath.Join(done.Artifacts, "escape"))
+	for _, p := range []string{"escape", "../../state.json", "..%2f..%2fstate.json"} {
+		if code, body := get(fmt.Sprintf("/runs/%d/files/%s", j.ID, p), ""); code == 200 && (strings.Contains(body, "secret") || strings.Contains(body, `"state"`)) {
+			t.Errorf("/files/%s served a file outside the folder: %q", p, body)
+		}
+	}
+	if _, page := get(fmt.Sprintf("/runs/%d", j.ID), ""); !strings.Contains(page, `href="/runs/1/files/build.log">build</a>`) || !strings.Contains(page, "build.log</a> (6 bytes)") {
+		t.Errorf("run page lacks the step or the artifact: %s", page)
 	}
 	if code, _ := get("/runs/99", ""); code != 404 {
 		t.Errorf("/runs/99 = %d, want 404", code)
