@@ -2,6 +2,11 @@ package serve
 
 import (
 	"context"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -48,4 +53,29 @@ func TestRelease(t *testing.T) {
 		t.Error("an untagged commit has a release")
 	}
 
+	srv := httptest.NewServer(Handler(q))
+	defer srv.Close()
+	relRun := waitFor(t, q, f.enqueue(q, rel, "main").ID, Passed)
+	get := func(path string) string {
+		resp, err := http.Get(srv.URL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return string(b)
+	}
+	page := get(fmt.Sprintf("/runs/%d", relRun.ID))
+	for _, want := range []string{"<h2>Release v1.1.0</h2>", "<code>v1.0.0</code>", "2 PRs and 1 direct commit.", "Add a feature",
+		fmt.Sprintf(`<a href="/runs/%d">#%d</a> <span class="passed">passed</span>`, prRun.ID, prRun.ID)} {
+		if !strings.Contains(page, want) {
+			t.Errorf("release page lacks %q", want)
+		}
+	}
+	if body := get(fmt.Sprintf("/runs/%d/release", relRun.ID)); !strings.Contains(body, `"tag":"v1.1.0"`) {
+		t.Errorf("/release = %s", body)
+	}
+	if body := get(fmt.Sprintf("/runs/%d", prRun.ID)); strings.Contains(body, "<h2>Release") {
+		t.Error("a PR run's page has a release section")
+	}
 }
