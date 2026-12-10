@@ -37,6 +37,8 @@
   own notes for working on it are in `dagbump/CLAUDE.md`.
 - `make install-forgemirror` installs forgemirror, which mirrors GitHub repos to GitLab and
   Codeberg. Its notes are in `forgemirror/CLAUDE.md`.
+- `make install-devci` installs devci, the local-ci daemon, and `devci install` restarts it. Its
+  notes are in `devci/CLAUDE.md`.
 - `make install` rewrites the tracked `.LAST_BUILT_AT`, and dagbump refuses to release with
   uncommitted changes. Restore the file with `git checkout .LAST_BUILT_AT` before releasing.
 - `go.mod` pins `toolchain go1.26.x` so CI and govulncheck use a patched standard library. Raise

@@ -1,0 +1,20 @@
+# devci
+
+The daemon's package is here; the CLI is `cmd/devci`. User docs, and the contract with
+panyam/ci-actions's hook, are in `cmd/devci/README.md`. Update that README with any flag,
+endpoint or behaviour change. Issue numbers before the move (#39 to #56) are ci-actions issues.
+
+- Standard library only. Keep it that way unless a ticket decides otherwise (SQLite is
+  panyam/ci-actions#56).
+- GitHub sits behind the `GitHub` interface in `queue.go` (fake: `fakeGH` in `queue_test.go`).
+  The App's REST calls go to `App.API`, which tests point at `httptest`.
+- Job kinds: push (the hook's runner, allowlisted), main (the watcher's, runs the commit's
+  `scripts/local-ci`) and heavy (`make ci-heavy`, own lane, posts `ci/local-heavy`).
+- Tests build throwaway repos with a fake `local-ci.sh`. `TestHookToRun` pushes through the real
+  hook in `testdata/hook`, copied from ci-actions. `make refresh-devci-hook` copies it again.
+- `launchd.go` installs the login item. `Agent.Launchctl` is injectable, and `launchd_test.go`
+  fakes launchd dropping an agent a moment after `bootout` returns.
+- A template helper that gets the wrong type stops the page part way. The handlers log the error,
+  so check `daemon.log` when a page ends early.
+- The live daemon's state is `~/.cache/local-ci/serve`. Don't point a scratch daemon at it: copy
+  `state.json` into a temp `-root` and give it a `GitHub` that doesn't write.
