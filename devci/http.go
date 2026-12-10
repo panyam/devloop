@@ -268,10 +268,11 @@ var funcs = template.FuncMap{
 	},
 }
 
-const style = `<style>
+const style = `<link rel="icon" href="data:,"><style>
 body{font:14px system-ui,sans-serif;margin:2rem;color:#222}
 table{border-collapse:collapse}td,th{padding:.3rem .8rem;text-align:left;border-bottom:1px solid #ddd}
 code,pre{font:12px ui-monospace,monospace}pre{background:#f6f6f6;padding:1rem;overflow:auto;max-height:75vh}
+pre.tail{max-height:20em}summary{cursor:pointer;color:#555}
 .passed{color:#176f2c}.failed,.error{color:#b42318}.running,.queued,.waiting{color:#8a6100}.superseded{color:#777}
 </style>`
 
@@ -298,7 +299,7 @@ var runPage = template.Must(template.New("run").Funcs(funcs).Parse(`<!DOCTYPE ht
 <table id="steps"><tr><th>Step</th><th>Result</th><th>Details</th></tr>
 {{range .Steps}}<tr><td>{{if .Log}}<a href="/runs/{{$.ID}}/files/{{.Log}}">{{.Name}}</a>{{else}}{{.Name}}{{end}}</td>
 <td class="{{if .Passed}}passed{{else}}failed{{end}}">{{if .Passed}}pass{{else}}FAIL{{end}}</td><td>{{.Details}}</td></tr>
-{{if and (not .Passed) .Log}}<tr><td colspan="3"><pre class="tail" data-log="/runs/{{$.ID}}/files/{{.Log}}"></pre></td></tr>{{end}}
+{{if and (not .Passed) .Log}}<tr><td colspan="3"><details open><summary>Last 40 lines of {{.Log}}</summary><pre class="tail" data-log="/runs/{{$.ID}}/files/{{.Log}}"></pre></details></td></tr>{{end}}
 {{else}}<tr><td colspan="3">No steps yet. A step is a <code>ci: &lt;step&gt; pass|FAIL, &lt;details&gt;</code> line.</td></tr>{{end}}
 </table>
 <h2>Artifacts</h2>
@@ -314,7 +315,7 @@ es.onmessage = e => { log.textContent += e.data + "\n"; log.scrollTop = log.scro
 es.addEventListener("done", e => { es.close(); if (state.textContent !== e.data) location.reload(); });
 // Failed steps show their log's last 40 lines.
 for (const pre of document.querySelectorAll("pre.tail")) {
-  fetch(pre.dataset.log).then(r => r.text()).then(t => { pre.textContent = t.trimEnd().split("\n").slice(-40).join("\n"); });
+  fetch(pre.dataset.log).then(r => r.text()).then(t => { pre.textContent = t.trimEnd().split("\n").slice(-40).join("\n"); pre.scrollTop = pre.scrollHeight; });
 }
 {{if not .Done}}// While it runs, the step table follows /steps.
 const steps = document.getElementById("steps");
