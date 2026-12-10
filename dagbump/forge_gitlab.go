@@ -52,6 +52,30 @@ func (gitlab) Release(r *Runner, p *Project, tag, v, notes string) error {
 	return forgeStep(r, p, p.Dir, cmd)
 }
 
+// LatestRelease reads the project's releases through the API. GitLab has
+// no drafts or prerelease flag, so a semver prerelease tag is skipped.
+func (g gitlab) LatestRelease(p *Project, prefix string) (string, error) {
+	path, err := g.apiPath(p, "/releases?per_page=100")
+	if err != nil {
+		return "", err
+	}
+	out, err := forgeRun(p, "glab", "api", path)
+	if err != nil {
+		return "", err
+	}
+	var releases []struct {
+		Tag string `json:"tag_name"`
+	}
+	if err := json.Unmarshal([]byte(out), &releases); err != nil {
+		return "", fmt.Errorf("glab api %s: %w", path, err)
+	}
+	var tags []string
+	for _, r := range releases {
+		tags = append(tags, r.Tag)
+	}
+	return newestRelease(tags, prefix), nil
+}
+
 // CheckMergeCommits refuses a project whose merge method is ff, which
 // merges without a merge commit. merge and rebase_merge both make one.
 func (g gitlab) CheckMergeCommits(p *Project) error {

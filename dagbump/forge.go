@@ -18,6 +18,10 @@ type Forge interface {
 	// Release creates the release for tag unless one exists. notes is a
 	// file of release notes; empty asks the forge to generate them.
 	Release(r *Runner, p *Project, tag, v, notes string) error
+	// LatestRelease returns the tag of the newest published release whose
+	// tag is prefix's (TagName(prefix, v)), skipping drafts and
+	// prereleases, or "" when there is none.
+	LatestRelease(p *Project, prefix string) (string, error)
 	// CheckMergeCommits returns an error when the repo refuses merge
 	// commits, which PR mode needs.
 	CheckMergeCommits(p *Project) error
@@ -90,6 +94,37 @@ func (github) Release(r *Runner, p *Project, tag, v, notes string) error {
 		cmd += " --prerelease"
 	}
 	return forgeStep(r, p, p.Dir, cmd)
+}
+
+func (github) LatestRelease(p *Project, prefix string) (string, error) {
+	out, err := forgeRun(p, "gh", "release", "list", "--exclude-drafts", "--exclude-pre-releases", "--limit", "100",
+		"--json", "tagName", "--jq", ".[].tagName")
+	if err != nil {
+		return "", err
+	}
+	return newestRelease(strings.Fields(out), prefix), nil
+}
+
+// newestRelease picks the highest stable version among tags that are
+// prefix's.
+func newestRelease(tags []string, prefix string) string {
+	best, bestV := "", ""
+	for _, t := range tags {
+		v := t
+		if prefix != "" {
+			var ok bool
+			if v, ok = strings.CutPrefix(t, prefix+"/"); !ok {
+				continue
+			}
+		}
+		if !semver.IsValid(v) || semver.Prerelease(v) != "" || strings.Contains(v, "/") {
+			continue
+		}
+		if bestV == "" || semver.Compare(v, bestV) > 0 {
+			best, bestV = t, v
+		}
+	}
+	return best
 }
 
 func (g github) CheckMergeCommits(p *Project) error {

@@ -100,3 +100,44 @@ func TestTagOnlyNotes(t *testing.T) {
 		t.Errorf("generated notes went into the changelog:\n%s", cl)
 	}
 }
+
+func TestNewestRelease(t *testing.T) {
+	tags := []string{"v0.2.0", "v0.10.0", "v0.11.0-rc.1", "ext/a/v0.12.0", "latest", "v0.9.0"}
+	if got := newestRelease(tags, ""); got != "v0.10.0" {
+		t.Errorf("root: %q", got)
+	}
+	if got := newestRelease(tags, "ext/a"); got != "ext/a/v0.12.0" {
+		t.Errorf("ext/a: %q", got)
+	}
+	if got := newestRelease(tags, "ext/b"); got != "" {
+		t.Errorf("ext/b: %q", got)
+	}
+}
+
+func TestLatestRelease(t *testing.T) {
+	f := newPRFixture(t)
+	g, err := BuildGraph(f.m)
+	must(t, err)
+	u, _ := g.Get("base")
+	p := u.Project
+
+	p.Remote = "github.com/acme/base"
+	f.set(t, "releases", "v0.1.0\nv0.0.9")
+	if got, err := forgeFor(p).LatestRelease(p, ""); err != nil || got != "v0.1.0" {
+		t.Errorf("GitHub: %q, %v", got, err)
+	}
+	if f.calls(t, "release list --exclude-drafts --exclude-pre-releases") != 1 {
+		t.Errorf("gh calls:\n%s", readText(t, f.log))
+	}
+
+	gl := newGitLabFixture(t)
+	g, err = BuildGraph(gl.m)
+	must(t, err)
+	u, _ = g.Get("base")
+	p = u.Project
+	p.Remote = "gitlab.com/acme/base"
+	gl.set(t, "releases", `[{"tag_name":"v0.3.0-rc.1"},{"tag_name":"v0.2.0"}]`)
+	if got, err := forgeFor(p).LatestRelease(p, ""); err != nil || got != "v0.2.0" {
+		t.Errorf("GitLab: %q, %v", got, err)
+	}
+}

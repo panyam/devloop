@@ -11,7 +11,8 @@ import (
 
 // newGitLabFixture is newPRFixture with a fake glab in place of gh. It
 // answers from files in its state folder: project (GET /projects/:id), mr
-// (GET .../merge_requests/7) and jobs (GET .../pipelines/3/jobs). Its mr
+// (GET .../merge_requests/7), jobs (GET .../pipelines/3/jobs) and
+// releases (GET .../releases). Its mr
 // merge does a real --no-ff merge into the bare remote's main.
 func newGitLabFixture(t *testing.T) *prFixture {
 	f := newPRFixture(t)
@@ -25,6 +26,7 @@ case "$1 $2" in
 "api projects/acme%2Fbase") cat $S/project ;;
 "api projects/acme%2Fbase/merge_requests/7") cat $S/mr ;;
 "api projects/acme%2Fbase/pipelines/3/jobs") cat $S/jobs ;;
+"api projects/acme%2Fbase/releases?per_page=100") cat $S/releases ;;
 "mr list") if [ -f $S/pr ]; then echo '[{"iid":7}]'; else echo '[]'; fi ;;
 "mr create")
   prev=""; for a in "$@"; do [ "$prev" = "--source-branch" ] && echo "$a" > $S/head; prev="$a"; done
