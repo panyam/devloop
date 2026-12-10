@@ -51,6 +51,10 @@ type Job struct {
 	Started      time.Time `json:"started,omitzero"`
 	Finished     time.Time `json:"finished,omitzero"`
 	SupersededBy string    `json:"superseded_by,omitempty"`
+	// Artifacts is the folder local-ci.sh gets as LOCAL_CI_ARTIFACTS, for step logs and reports.
+	Artifacts   string `json:"artifacts,omitempty"`
+	StepsPassed int    `json:"steps_passed"`
+	StepsFailed int    `json:"steps_failed"`
 }
 
 // Done reports whether the job has finished, one way or another.
@@ -77,6 +81,8 @@ type Options struct {
 	// default is ${XDG_CACHE_HOME:-~/.cache}/ci-actions, where scripts/local-ci downloads
 	// ci-actions. Anything that reaches /enqueue picks the runner, so it can't be any program.
 	RunnerRoots []string
+	// Keep is how many finished runs to keep, with their logs and artifacts; default 500.
+	Keep int
 }
 
 // Queue holds the jobs and runs them.
@@ -160,12 +166,14 @@ func (q *Queue) ctx() context.Context {
 	return q.base
 }
 
-// Wait blocks until the workers stop, after ctx passed to Start is done.
+// Wait blocks until the workers and the jobs waiting for GitHub stop, after ctx passed to Start
+// is done.
 func (q *Queue) Wait() { q.wg.Wait() }
 
 // Enqueue adds a run for req. Unfinished runs of the same repo and branch are superseded,
 // unless the branch is the clone's default branch, where every merge commit needs a status.
-func (q *Queue) Enqueue(ctx context.Context, req Request) (*Job, error) {
+// The job runs under the context passed to Start, not the caller's, so it outlives a request.
+func (q *Queue) Enqueue(req Request) (*Job, error) {
 	if req.Dir == "" || req.Repo == "" || req.SHA == "" || req.Runner == "" {
 		return nil, errors.New("dir, repo, sha and runner are required")
 	}
@@ -176,6 +184,7 @@ func (q *Queue) Enqueue(ctx context.Context, req Request) (*Job, error) {
 	q.nextID++
 	j := &Job{Request: req, ID: q.nextID, State: Waiting, Enqueued: time.Now()}
 	j.Log = filepath.Join(q.opts.Root, "logs", strings.ReplaceAll(req.Repo, "/", "_"), fmt.Sprintf("%d-%s.log", j.ID, short(req.SHA)))
+	j.Artifacts = filepath.Join(q.opts.Root, "artifacts", strings.ReplaceAll(req.Repo, "/", "_"), fmt.Sprintf("%d-%s", j.ID, short(req.SHA)))
 	var old []*Job
 	if req.Branch != "" && req.Branch != defaultBranch(req.Dir) {
 		for _, o := range q.jobs {
@@ -195,7 +204,7 @@ func (q *Queue) Enqueue(ctx context.Context, req Request) (*Job, error) {
 	for _, o := range old {
 		q.post(o, "error", "superseded by "+short(req.SHA))
 	}
-	q.land(ctx, j)
+	q.land(q.ctx(), j)
 	return j, nil
 }
 
@@ -251,7 +260,9 @@ func (q *Queue) land(ctx context.Context, j *Job) {
 	q.mu.Lock()
 	q.cancel[j.ID] = cancel
 	q.mu.Unlock()
+	q.wg.Add(1)
 	go func() {
+		defer q.wg.Done()
 		deadline := time.Now().Add(q.opts.LandWait)
 		for !q.gh.HasCommit(j.Repo, j.SHA) {
 			if time.Now().After(deadline) {
@@ -346,7 +357,13 @@ func (q *Queue) execute(ctx context.Context, j *Job) (state, msg string) {
 	cmd := exec.CommandContext(ctx, j.Runner, args...)
 	cmd.Dir = wt
 	cmd.Stdout, cmd.Stderr = logf, logf
-	cmd.Env = cleanEnv()
+	if err := os.RemoveAll(j.Artifacts); err != nil {
+		return Errored, err.Error()
+	}
+	if err := os.MkdirAll(j.Artifacts, 0o755); err != nil {
+		return Errored, err.Error()
+	}
+	cmd.Env = append(cleanEnv(), "LOCAL_CI_ARTIFACTS="+j.Artifacts)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	// make starts children of its own. Kill the whole group, so a superseded run stops.
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM) }
@@ -390,6 +407,7 @@ func (q *Queue) finish(j *Job, state, msg string) {
 		return
 	}
 	j.State, j.Err, j.Finished = state, msg, time.Now()
+	j.StepsPassed, j.StepsFailed = countSteps(Steps(*j))
 	q.saveLocked()
 }
 

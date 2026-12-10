@@ -83,7 +83,7 @@ func newFixture(t *testing.T) *fixture {
 	run(t, f.clone, "git", "push", "-q", "origin", "main")
 	run(t, f.clone, "git", "remote", "set-head", "origin", "main")
 	f.runner = filepath.Join(base, "local-ci.sh")
-	script := fmt.Sprintf("#!/bin/sh\necho \"fake local-ci $*\"\necho \"$PWD $* $(git rev-parse HEAD)\" >>%s\n[ -f sleep ] && sleep \"$(cat sleep)\"\nexit \"$(cat code)\"\n", f.record)
+	script := fmt.Sprintf("#!/bin/sh\necho \"fake local-ci $*\"\necho \"ci: build pass, 1s\"\necho built >\"$LOCAL_CI_ARTIFACTS/build.log\"\necho \"$PWD $* $(git rev-parse HEAD)\" >>%s\n[ -f sleep ] && sleep \"$(cat sleep)\"\nexit \"$(cat code)\"\n", f.record)
 	if err := os.WriteFile(f.runner, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -116,12 +116,14 @@ func (f *fixture) queue(ctx context.Context, opts Options) *Queue {
 		f.t.Fatal(err)
 	}
 	q.Start(ctx)
+	// Tests cancel ctx on return. Wait then keeps a run from writing into a removed TempDir.
+	f.t.Cleanup(q.Wait)
 	return q
 }
 
 func (f *fixture) enqueue(q *Queue, sha, branch string) *Job {
 	f.t.Helper()
-	j, err := q.Enqueue(context.Background(), Request{Dir: f.clone, Repo: "panyam/fake", SHA: sha, Branch: branch, Runner: f.runner})
+	j, err := q.Enqueue(Request{Dir: f.clone, Repo: "panyam/fake", SHA: sha, Branch: branch, Runner: f.runner})
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -172,6 +174,15 @@ func TestRunPasses(t *testing.T) {
 	}
 	if _, err := os.Stat(j.Log); err != nil {
 		t.Errorf("no log: %v", err)
+	}
+	if b, err := os.ReadFile(filepath.Join(j.Artifacts, "build.log")); err != nil || string(b) != "built\n" {
+		t.Errorf("artifacts folder lacks the step log: %q %v", b, err)
+	}
+	if j.StepsPassed != 1 || j.StepsFailed != 0 {
+		t.Errorf("steps = %d passed, %d failed; want 1, 0", j.StepsPassed, j.StepsFailed)
+	}
+	if steps := Steps(j); len(steps) != 1 || steps[0].Log != "build.log" {
+		t.Errorf("Steps = %+v, want build with its log", steps)
 	}
 }
 
@@ -318,11 +329,28 @@ func TestRunnerMustBeLocalCI(t *testing.T) {
 		"a .. path":             filepath.Join(base, "sub", "..", "..", filepath.Base(filepath.Dir(outside)), "local-ci.sh"),
 		"a runner that is gone": filepath.Join(base, "nope", "local-ci.sh"),
 	} {
-		if _, err := q.Enqueue(ctx, Request{Dir: f.clone, Repo: "panyam/fake", SHA: sha, Runner: runner}); err == nil {
+		if _, err := q.Enqueue(Request{Dir: f.clone, Repo: "panyam/fake", SHA: sha, Runner: runner}); err == nil {
 			t.Errorf("%s: Enqueue took %s", name, runner)
 		}
 	}
 	if n := len(q.Jobs()); n != 0 {
 		t.Errorf("%d jobs queued, want 0", n)
+	}
+}
+
+func TestPruneTakesLogsAndArtifacts(t *testing.T) {
+	f := newFixture(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	q := f.queue(ctx, Options{Keep: 1})
+	first := waitFor(t, q, f.enqueue(q, f.commit("a", map[string]string{"code": "0"}), "a").ID, Passed)
+	waitFor(t, q, f.enqueue(q, f.commit("b", map[string]string{"code": "0"}), "b").ID, Passed)
+	if _, ok := q.Job(first.ID); ok {
+		t.Error("the older run is still listed")
+	}
+	for _, p := range []string{first.Log, first.Artifacts} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Errorf("%s is still there", p)
+		}
 	}
 }

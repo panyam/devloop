@@ -1,0 +1,42 @@
+package serve
+
+import (
+	"os"
+	"path/filepath"
+	"reflect"
+	"testing"
+)
+
+func TestSteps(t *testing.T) {
+	dir := t.TempDir()
+	log := filepath.Join(dir, "run.log")
+	os.WriteFile(log, []byte(`local-ci: make ci at abc
+ci: workflows pass, workflows only run make ci-<group>
+noise ci: not-a-step pass
+ci: test FAIL, 12s. Log: /tmp/x/test.log
+ci: test FAIL, 12s. Log: /tmp/x/test.log
+ci: zap PASS: report only
+ci: lint fail
+`+"ci: crlf pass, 1s\r\n"), 0o644)
+	art := filepath.Join(dir, "art")
+	os.MkdirAll(art, 0o755)
+	os.WriteFile(filepath.Join(art, "test.log"), []byte("x"), 0o644)
+
+	got := Steps(Job{Log: log, Artifacts: art})
+	want := []Step{
+		{Name: "workflows", Passed: true, Details: "workflows only run make ci-<group>"},
+		{Name: "test", Passed: false, Details: "12s. Log: /tmp/x/test.log", Log: "test.log"},
+		{Name: "zap", Passed: true, Details: "report only"},
+		{Name: "lint", Passed: false},
+		{Name: "crlf", Passed: true, Details: "1s"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("Steps =\n%+v\nwant\n%+v", got, want)
+	}
+	if p, f := countSteps(got); p != 3 || f != 2 {
+		t.Errorf("countSteps = %d, %d; want 3, 2", p, f)
+	}
+	if Steps(Job{Log: filepath.Join(dir, "missing")}) != nil {
+		t.Error("a missing log has steps")
+	}
+}
