@@ -66,6 +66,9 @@ config change.
   section also lists goes in `NpmDep.Peer`, and the edge and `Update` handle both (issue 87).
 - Tag fetches go through `fetchTags`. It takes a moved non-version tag from origin, such as
   megh's rolling `latest`, and refuses a version tag that differs from origin's.
+- `release --no-github-release` stops `publishSteps` before the forge release, and `publish`
+  (`staged.go`) runs the steps again as a resume. Generated tag notes (`changeNotes`) read the
+  first-parent line, so a merged branch's own commits stay out (issue 91).
 - gh and glab calls go through `Forge` (`forge.go`, `forge_gitlab.go`). Run a new forge CLI call
   with `forgeStep` or `forgeRun`, so a host's `token_cmd` and `GLAB_NO_PROMPT` reach it (issues
   42, 43).

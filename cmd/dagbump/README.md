@@ -435,10 +435,12 @@ module of the unit that requires it. The unit's other modules keep their version
 | `update [name] [--push] [--wait 10m] [--check-level test\|build]` | Move deps on other units to their latest tags, tidy, check, commit. Waits for CI-published versions to appear |
 | `release [name] --version vX \| --bump b [--notes f] [--only dirs] [--otp code]` | Tag, push, publish |
 | `release [name] --resume [--version vX]` | Finish a release whose tags are already on origin. See [Release steps](#release-steps) |
+| `release [name] --next-patch [--no-github-release]` | Tag the next patch, or exit 0 when nothing is unreleased. `--no-github-release` pushes the tags without a forge release. See [Staged releases](#staged-releases) |
+| `publish [name] [--tag vX]` | Create the forge release for a tag that `--no-github-release` pushed |
 
-Every command takes `--json`, and `update` and `release` take `--dry-run`. `init`, `context`,
-`update` and `release` default to the repo holding the current folder, so a Makefile can call
-`dagbump release` without a manifest.
+Every command takes `--json`, and `update`, `release` and `publish` take `--dry-run`. `init`,
+`context`, `update`, `release` and `publish` default to the repo holding the current folder, so a
+Makefile can call `dagbump release` without a manifest.
 
 ## Status report
 
@@ -569,6 +571,33 @@ on:
   release:
     types: [published]
 ```
+
+## Staged releases
+
+A repo in local CI mode can tag each green merge and run the heavy release checks later (issue
+91). Two commands split a release in two:
+
+```make
+tag-next:
+	dagbump release --next-patch --no-github-release
+```
+
+1. `release --next-patch` releases the next patch version. When nothing is unreleased since the
+   last tag, it prints `nothing to tag` and exits 0. A version tag at HEAD leaves nothing
+   unreleased, so a runner can call it after every green run.
+2. `--no-github-release` runs steps 1 to 9 and stops before step 10. The tag push still starts
+   tag workflows, such as an npm publish from CI. Without `--notes`, the marker tag's annotation
+   lists the merges on the default branch's first-parent line since the last tag, a GitHub
+   merge as `#N title`, then the direct commits. It skips `ignore_commits` subjects and
+   `ignore_paths`. These notes go on the tag only, not into the changelog.
+3. `dagbump publish` later creates the forge release for the unit's newest version tag, or
+   `--tag vX.Y.Z`, which starts workflows on `release: published`. Its notes list the merges and
+   direct commits since the newest published release below that version. With no earlier
+   release, or nothing to list, they are the tag's annotation. It refuses a tag that origin lacks,
+   and a unit with `publish.github_release: false`. Then it runs steps 8 to 10 as `--resume`
+   does, so a tag that already has a release is left alone.
+
+`publish` honours release windows and freezes as `release` does.
 
 ## PR mode
 
