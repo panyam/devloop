@@ -61,8 +61,18 @@ func Handler(q *Queue) http.Handler {
 		json.NewEncoder(w).Encode(q.Jobs())
 	})
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
+		jobs, repo := q.Jobs(), r.URL.Query().Get("repo")
+		if repo != "" {
+			kept := jobs[:0]
+			for _, j := range jobs {
+				if j.Repo == repo {
+					kept = append(kept, j)
+				}
+			}
+			jobs = kept
+		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		listPage.Execute(w, q.Jobs())
+		listPage.Execute(w, listView{Repo: repo, Jobs: jobs})
 	})
 	mux.HandleFunc("GET /runs/{id}", func(w http.ResponseWriter, r *http.Request) {
 		j, ok := jobFor(q, w, r)
@@ -160,6 +170,11 @@ func files(j Job) []File {
 		return nil
 	})
 	return out
+}
+
+type listView struct {
+	Repo string // the filter, empty for every repo
+	Jobs []Job
 }
 
 type runView struct {
@@ -262,12 +277,15 @@ code,pre{font:12px ui-monospace,monospace}pre{background:#f6f6f6;padding:1rem;ov
 
 var listPage = template.Must(template.New("list").Funcs(funcs).Parse(`<!DOCTYPE html>
 <html><head><title>local-ci serve</title><meta http-equiv="refresh" content="3">` + style + `</head><body>
-<h1>local-ci serve</h1>
-<table><tr><th>#</th><th>Repo</th><th>Branch</th><th>Commit</th><th>State</th><th>Queued</th><th>Took</th></tr>
-{{range .}}<tr><td><a href="/runs/{{.ID}}">{{.ID}}</a></td><td>{{.Repo}}</td><td>{{.Branch}}</td>
+<h1>local-ci serve{{if .Repo}}: {{.Repo}}{{end}}</h1>
+{{if .Repo}}<p><a href="/">All repos</a></p>{{end}}
+<table><tr><th>#</th><th>Repo</th><th>Branch</th><th>Commit</th><th>State</th><th>Steps</th><th>Queued</th><th>Took</th></tr>
+{{range .Jobs}}<tr><td><a href="/runs/{{.ID}}">{{.ID}}</a></td><td><a href="/?repo={{.Repo}}">{{.Repo}}</a></td><td>{{.Branch}}</td>
 <td><a href="https://github.com/{{.Repo}}/commit/{{.SHA}}"><code>{{short .SHA}}</code></a></td>
-<td class="{{.State}}">{{.State}}</td><td>{{ago .Enqueued}}</td><td>{{took .}}</td></tr>
-{{else}}<tr><td colspan="7">No runs yet.</td></tr>{{end}}
+<td class="{{.State}}">{{.State}}</td>
+<td>{{if or .StepsPassed .StepsFailed}}<span class="passed">{{.StepsPassed}} passed</span>{{if .StepsFailed}}, <span class="failed">{{.StepsFailed}} failed</span>{{end}}{{end}}</td>
+<td>{{ago .Enqueued}}</td><td>{{took .}}</td></tr>
+{{else}}<tr><td colspan="8">No runs yet.</td></tr>{{end}}
 </table></body></html>`))
 
 var runPage = template.Must(template.New("run").Funcs(funcs).Parse(`<!DOCTYPE html>

@@ -81,6 +81,8 @@ type Options struct {
 	// default is ${XDG_CACHE_HOME:-~/.cache}/ci-actions, where scripts/local-ci downloads
 	// ci-actions. Anything that reaches /enqueue picks the runner, so it can't be any program.
 	RunnerRoots []string
+	// Keep is how many finished runs to keep, with their logs and artifacts; default 500.
+	Keep int
 }
 
 // Queue holds the jobs and runs them.

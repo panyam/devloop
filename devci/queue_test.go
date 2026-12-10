@@ -335,3 +335,20 @@ func TestRunnerMustBeLocalCI(t *testing.T) {
 		t.Errorf("%d jobs queued, want 0", n)
 	}
 }
+
+func TestPruneTakesLogsAndArtifacts(t *testing.T) {
+	f := newFixture(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	q := f.queue(ctx, Options{Keep: 1})
+	first := waitFor(t, q, f.enqueue(q, f.commit("a", map[string]string{"code": "0"}), "a").ID, Passed)
+	waitFor(t, q, f.enqueue(q, f.commit("b", map[string]string{"code": "0"}), "b").ID, Passed)
+	if _, ok := q.Job(first.ID); ok {
+		t.Error("the older run is still listed")
+	}
+	for _, p := range []string{first.Log, first.Artifacts} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Errorf("%s is still there", p)
+		}
+	}
+}

@@ -96,6 +96,12 @@ func TestHTTP(t *testing.T) {
 	if _, page := get(fmt.Sprintf("/runs/%d", j.ID), ""); !strings.Contains(page, `href="/runs/1/files/build.log">build</a>`) || !strings.Contains(page, "build.log</a> (6 bytes)") {
 		t.Errorf("run page lacks the step or the artifact: %s", page)
 	}
+	if _, page := get("/?repo=panyam/fake", ""); !strings.Contains(page, short(sha)) || !strings.Contains(page, "1 passed") {
+		t.Errorf("filtered list lacks the run or its steps: %s", page)
+	}
+	if _, page := get("/?repo=panyam/other", ""); strings.Contains(page, short(sha)) {
+		t.Errorf("another repo's list shows the run: %s", page)
+	}
 	if code, _ := get("/runs/99", ""); code != 404 {
 		t.Errorf("/runs/99 = %d, want 404", code)
 	}

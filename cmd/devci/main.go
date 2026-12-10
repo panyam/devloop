@@ -35,6 +35,7 @@ func main() {
 	}
 	addr := flag.String("addr", "127.0.0.1:7317", "where to listen; loopback only")
 	workers := flag.Int("workers", 3, "runs at once")
+	keep := flag.Int("keep", 500, "finished runs to keep; older ones go with their logs and artifacts")
 	root := flag.String("root", filepath.Join(cache, "local-ci", "serve"), "state, logs and worktrees")
 	var runnerRoots []string
 	flag.Func("runner-root", "a folder whose local-ci.sh may run; repeatable. Default "+filepath.Join(cache, "ci-actions")+". Add a ci-actions checkout to test it with LOCAL_CI_HOME", func(v string) error {
@@ -51,7 +52,7 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	q, err := serve.New(serve.Options{Root: *root, Workers: *workers, RunnerRoots: runnerRoots}, serve.GH{})
+	q, err := serve.New(serve.Options{Root: *root, Workers: *workers, RunnerRoots: runnerRoots, Keep: *keep}, serve.GH{})
 	if err != nil {
 		log.Fatal(err)
 	}
