@@ -267,6 +267,11 @@ func (q *Queue) Start(ctx context.Context) {
 	for _, j := range again {
 		q.land(ctx, j)
 	}
+	q.wg.Add(1)
+	go func() {
+		defer q.wg.Done()
+		q.backfillLinks()
+	}()
 }
 
 func (q *Queue) ctx() context.Context {
