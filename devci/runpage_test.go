@@ -53,3 +53,13 @@ func TestRunPageScript(t *testing.T) {
 		}
 	}
 }
+
+func TestLogViewJS(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("needs node")
+	}
+	if out, err := exec.Command(node, "--test", "logview.test.js").CombinedOutput(); err != nil {
+		t.Fatalf("logview.test.js: %v\n%s", err, out)
+	}
+}
