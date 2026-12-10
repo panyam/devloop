@@ -51,6 +51,10 @@ type Job struct {
 	Started      time.Time `json:"started,omitzero"`
 	Finished     time.Time `json:"finished,omitzero"`
 	SupersededBy string    `json:"superseded_by,omitempty"`
+	// Artifacts is the folder local-ci.sh gets as LOCAL_CI_ARTIFACTS, for step logs and reports.
+	Artifacts   string `json:"artifacts,omitempty"`
+	StepsPassed int    `json:"steps_passed"`
+	StepsFailed int    `json:"steps_failed"`
 }
 
 // Done reports whether the job has finished, one way or another.
@@ -176,6 +180,7 @@ func (q *Queue) Enqueue(ctx context.Context, req Request) (*Job, error) {
 	q.nextID++
 	j := &Job{Request: req, ID: q.nextID, State: Waiting, Enqueued: time.Now()}
 	j.Log = filepath.Join(q.opts.Root, "logs", strings.ReplaceAll(req.Repo, "/", "_"), fmt.Sprintf("%d-%s.log", j.ID, short(req.SHA)))
+	j.Artifacts = filepath.Join(q.opts.Root, "artifacts", strings.ReplaceAll(req.Repo, "/", "_"), fmt.Sprintf("%d-%s", j.ID, short(req.SHA)))
 	var old []*Job
 	if req.Branch != "" && req.Branch != defaultBranch(req.Dir) {
 		for _, o := range q.jobs {
@@ -346,7 +351,13 @@ func (q *Queue) execute(ctx context.Context, j *Job) (state, msg string) {
 	cmd := exec.CommandContext(ctx, j.Runner, args...)
 	cmd.Dir = wt
 	cmd.Stdout, cmd.Stderr = logf, logf
-	cmd.Env = cleanEnv()
+	if err := os.RemoveAll(j.Artifacts); err != nil {
+		return Errored, err.Error()
+	}
+	if err := os.MkdirAll(j.Artifacts, 0o755); err != nil {
+		return Errored, err.Error()
+	}
+	cmd.Env = append(cleanEnv(), "LOCAL_CI_ARTIFACTS="+j.Artifacts)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	// make starts children of its own. Kill the whole group, so a superseded run stops.
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM) }
@@ -390,6 +401,7 @@ func (q *Queue) finish(j *Job, state, msg string) {
 		return
 	}
 	j.State, j.Err, j.Finished = state, msg, time.Now()
+	j.StepsPassed, j.StepsFailed = countSteps(Steps(*j))
 	q.saveLocked()
 }
 

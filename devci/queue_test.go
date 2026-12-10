@@ -83,7 +83,7 @@ func newFixture(t *testing.T) *fixture {
 	run(t, f.clone, "git", "push", "-q", "origin", "main")
 	run(t, f.clone, "git", "remote", "set-head", "origin", "main")
 	f.runner = filepath.Join(base, "local-ci.sh")
-	script := fmt.Sprintf("#!/bin/sh\necho \"fake local-ci $*\"\necho \"$PWD $* $(git rev-parse HEAD)\" >>%s\n[ -f sleep ] && sleep \"$(cat sleep)\"\nexit \"$(cat code)\"\n", f.record)
+	script := fmt.Sprintf("#!/bin/sh\necho \"fake local-ci $*\"\necho \"ci: build pass, 1s\"\necho built >\"$LOCAL_CI_ARTIFACTS/build.log\"\necho \"$PWD $* $(git rev-parse HEAD)\" >>%s\n[ -f sleep ] && sleep \"$(cat sleep)\"\nexit \"$(cat code)\"\n", f.record)
 	if err := os.WriteFile(f.runner, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -172,6 +172,15 @@ func TestRunPasses(t *testing.T) {
 	}
 	if _, err := os.Stat(j.Log); err != nil {
 		t.Errorf("no log: %v", err)
+	}
+	if b, err := os.ReadFile(filepath.Join(j.Artifacts, "build.log")); err != nil || string(b) != "built\n" {
+		t.Errorf("artifacts folder lacks the step log: %q %v", b, err)
+	}
+	if j.StepsPassed != 1 || j.StepsFailed != 0 {
+		t.Errorf("steps = %d passed, %d failed; want 1, 0", j.StepsPassed, j.StepsFailed)
+	}
+	if steps := Steps(j); len(steps) != 1 || steps[0].Log != "build.log" {
+		t.Errorf("Steps = %+v, want build with its log", steps)
 	}
 }
 
