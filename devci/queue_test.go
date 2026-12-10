@@ -49,9 +49,12 @@ func (f *fakeGH) HasCommit(_, sha string) bool {
 	return !f.missing[sha]
 }
 
-func (f *fakeGH) Status(_, sha, state, desc string) error {
+func (f *fakeGH) Status(_, sha, context, state, desc string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if context != Context {
+		state = context + " " + state
+	}
 	f.statuses = append(f.statuses, short(sha)+" "+state+" "+desc)
 	return nil
 }

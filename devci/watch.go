@@ -133,7 +133,7 @@ func (q *Queue) hasJob(repo, sha string) bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	for _, j := range q.jobs {
-		if j.Repo == repo && j.SHA == sha {
+		if j.Repo == repo && j.SHA == sha && j.Kind != KindHeavy {
 			return true
 		}
 	}

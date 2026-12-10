@@ -35,9 +35,22 @@ const Context = "ci/local"
 // Job kinds. A push job runs the runner its request names. The daemon starts main jobs itself
 // (see Watch), so they run the scripts/local-ci that the commit pins, as the pre-push hook does.
 const (
-	KindPush = ""
-	KindMain = "main"
+	KindPush  = ""
+	KindMain  = "main"
+	KindHeavy = "heavy" // make ci-heavy on a run's commit, from the run page's button
 )
+
+// HeavyContext is the commit status a heavy job posts. A release workflow's local-heavy-gate job
+// reads it to skip GitHub's heavy jobs.
+const HeavyContext = "ci/local-heavy"
+
+// contextOf is the status a job posts under.
+func contextOf(j *Job) string {
+	if j.Kind == KindHeavy {
+		return HeavyContext
+	}
+	return Context
+}
 
 // Request is what the pre-push hook sends for one pushed commit.
 type Request struct {
@@ -85,8 +98,8 @@ func (j *Job) Done() bool {
 type GitHub interface {
 	// HasCommit reports whether repo has sha, which it won't until the push lands.
 	HasCommit(repo, sha string) bool
-	// Status posts a commit status under Context.
-	Status(repo, sha, state, description string) error
+	// Status posts a commit status under context, such as Context or HeavyContext.
+	Status(repo, sha, context, state, description string) error
 	// Commit returns the PRs that contain sha and GitHub's other checks on it.
 	Commit(repo, sha string) (CommitInfo, error)
 	// BranchHead returns the branch's commit on GitHub.
@@ -125,6 +138,7 @@ type Queue struct {
 	opts   Options
 	gh     GitHub
 	ready  chan *Job
+	heavy  chan *Job // heavy jobs, one at a time, so light runs never wait behind them
 	mu     sync.Mutex
 	jobs   []*Job
 	nextID int
@@ -184,7 +198,7 @@ func New(opts Options, gh GitHub) (*Queue, error) {
 		opts.Host, _ = os.Hostname()
 		opts.Host, _, _ = strings.Cut(opts.Host, ".")
 	}
-	q := &Queue{opts: opts, gh: gh, ready: make(chan *Job, 1024), cancel: map[int]context.CancelFunc{}, app: opts.App}
+	q := &Queue{opts: opts, gh: gh, ready: make(chan *Job, 1024), heavy: make(chan *Job, 1024), cancel: map[int]context.CancelFunc{}, app: opts.App}
 	if err := q.load(); err != nil {
 		return nil, err
 	}
@@ -198,8 +212,10 @@ func (q *Queue) Start(ctx context.Context) {
 	q.mu.Unlock()
 	for range q.opts.Workers {
 		q.wg.Add(1)
-		go q.worker(ctx)
+		go q.worker(ctx, q.ready)
 	}
+	q.wg.Add(1)
+	go q.worker(ctx, q.heavy)
 	q.mu.Lock()
 	var again []*Job
 	for _, j := range q.jobs {
@@ -251,9 +267,9 @@ func (q *Queue) add(req Request) *Job {
 	j.Log = filepath.Join(q.opts.Root, "logs", strings.ReplaceAll(req.Repo, "/", "_"), fmt.Sprintf("%d-%s.log", j.ID, short(req.SHA)))
 	j.Artifacts = filepath.Join(q.opts.Root, "artifacts", strings.ReplaceAll(req.Repo, "/", "_"), fmt.Sprintf("%d-%s", j.ID, short(req.SHA)))
 	var old []*Job
-	if req.Branch != "" && req.Branch != defaultBranch(req.Dir) {
+	if req.Kind != KindHeavy && req.Branch != "" && req.Branch != defaultBranch(req.Dir) {
 		for _, o := range q.jobs {
-			if !o.Done() && o.Repo == req.Repo && o.Branch == req.Branch && o.SHA != req.SHA {
+			if !o.Done() && o.Repo == req.Repo && o.Branch == req.Branch && o.SHA != req.SHA && o.Kind != KindHeavy {
 				o.State, o.SupersededBy, o.Finished = Superseded, req.SHA, time.Now()
 				if c := q.cancel[o.ID]; c != nil {
 					c()
@@ -346,17 +362,21 @@ func (q *Queue) land(ctx context.Context, j *Job) {
 		}
 		q.post(j, "pending", "queued on "+q.opts.Host)
 		q.link(j)
-		q.ready <- j
+		if j.Kind == KindHeavy {
+			q.heavy <- j
+		} else {
+			q.ready <- j
+		}
 	}()
 }
 
-func (q *Queue) worker(ctx context.Context) {
+func (q *Queue) worker(ctx context.Context, jobs <-chan *Job) {
 	defer q.wg.Done()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case j := <-q.ready:
+		case j := <-jobs:
 			q.run(ctx, j)
 		}
 	}
@@ -434,7 +454,17 @@ func (q *Queue) execute(ctx context.Context, j *Job) (state, msg string) {
 		args = append(args, "--branch", j.Branch)
 	}
 	runner := j.Runner
-	if j.Kind == KindMain {
+	env := append(cleanEnv(), "LOCAL_CI_ARTIFACTS="+j.Artifacts)
+	if j.Kind == KindHeavy {
+		if exec.Command("make", "-C", wt, "-n", "ci-heavy").Run() != nil {
+			fmt.Fprintf(logf, "local-ci serve: %s has no make ci-heavy\n", short(j.SHA))
+			return Errored, short(j.SHA) + " has no make ci-heavy"
+		}
+		// The light run's PR comment and ci-reports report stay as they are.
+		args = append(args, "--target", "ci-heavy", "--context", HeavyContext)
+		env = append(env, "LOCAL_CI_NO_COMMENT=1", "LOCAL_CI_NO_REPORT=1")
+	}
+	if j.Kind == KindMain || j.Kind == KindHeavy {
 		// The commit's own pin, run as the hook runs it: scripts/local-ci local-ci <args>.
 		if _, err := os.Stat(filepath.Join(wt, "scripts", "local-ci")); err != nil {
 			fmt.Fprintf(logf, "local-ci serve: %s has no scripts/local-ci\n", short(j.SHA))
@@ -452,7 +482,7 @@ func (q *Queue) execute(ctx context.Context, j *Job) (state, msg string) {
 	if err := os.MkdirAll(j.Artifacts, 0o755); err != nil {
 		return Errored, err.Error()
 	}
-	cmd.Env = append(cleanEnv(), "LOCAL_CI_ARTIFACTS="+j.Artifacts)
+	cmd.Env = env
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	// make starts children of its own. Kill the whole group, so a superseded run stops.
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM) }
@@ -501,7 +531,7 @@ func (q *Queue) finish(j *Job, state, msg string) {
 }
 
 func (q *Queue) post(j *Job, state, desc string) {
-	if err := q.gh.Status(j.Repo, j.SHA, state, desc); err != nil {
+	if err := q.gh.Status(j.Repo, j.SHA, contextOf(j), state, desc); err != nil {
 		q.mu.Lock()
 		if j.Err == "" {
 			j.Err = "couldn't post " + state + ": " + err.Error()

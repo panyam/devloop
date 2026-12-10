@@ -12,8 +12,26 @@ import (
 	"time"
 )
 
-// CheckName is the check run each local run posts, beside the ci/local status.
-const CheckName = "local-ci"
+// CheckName is the check run each local run posts, beside the ci/local status. A heavy run's is
+// HeavyCheckName.
+const (
+	CheckName      = "local-ci"
+	HeavyCheckName = "local-ci heavy"
+)
+
+func checkNameOf(j *Job) string {
+	if j.Kind == KindHeavy {
+		return HeavyCheckName
+	}
+	return CheckName
+}
+
+func targetOf(j Job) string {
+	if j.Kind == KindHeavy {
+		return "ci-heavy"
+	}
+	return "ci"
+}
 
 // CheckOutput is a check run's output: GitHub shows Title, Summary and Text in the PR's Checks
 // tab, and draws Annotations in the diff.
@@ -57,18 +75,18 @@ func checkOutput(j Job, dir string) CheckOutput {
 	var out CheckOutput
 	switch j.State {
 	case Passed:
-		out.Title = fmt.Sprintf("make ci passed: %d %s", passed, plural(passed, "step"))
+		out.Title = fmt.Sprintf("make %s passed: %d %s", targetOf(j), passed, plural(passed, "step"))
 	case Failed:
-		out.Title = fmt.Sprintf("make ci failed: %d of %d steps", failed, passed+failed)
+		out.Title = fmt.Sprintf("make %s failed: %d of %d steps", targetOf(j), failed, passed+failed)
 	default:
 		out.Title = "local-ci " + j.State
 	}
 	if len(steps) == 0 {
-		out.Title = "make ci " + j.State
+		out.Title = "make " + targetOf(j) + " " + j.State
 	}
 
 	var sum strings.Builder
-	fmt.Fprintf(&sum, "Run #%d of `make ci` at `%s`", j.ID, short(j.SHA))
+	fmt.Fprintf(&sum, "Run #%d of `make %s` at `%s`", j.ID, targetOf(j), short(j.SHA))
 	if !j.Started.IsZero() && !j.Finished.IsZero() {
 		fmt.Fprintf(&sum, ", %s", j.Finished.Sub(j.Started).Round(1e9))
 	}
@@ -251,9 +269,9 @@ func (q *Queue) startCheck(j *Job) {
 		ID int64 `json:"id"`
 	}
 	err := app.Do(j.Repo, "POST", "/repos/"+j.Repo+"/check-runs", map[string]any{
-		"name": CheckName, "head_sha": j.SHA, "status": "in_progress",
+		"name": checkNameOf(j), "head_sha": j.SHA, "status": "in_progress",
 		"started_at": time.Now().UTC().Format(time.RFC3339), "details_url": q.runURL(j),
-		"output": map[string]string{"title": "make ci running on " + q.opts.Host, "summary": "Run #" + strconv.Itoa(j.ID) + " is running."},
+		"output": map[string]string{"title": "make " + targetOf(*j) + " running on " + q.opts.Host, "summary": "Run #" + strconv.Itoa(j.ID) + " is running."},
 	}, &cr)
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -276,7 +294,7 @@ func (q *Queue) finishCheck(j *Job) {
 	job := *j
 	q.mu.Unlock()
 	body := map[string]any{
-		"name": CheckName, "status": "completed", "conclusion": conclusion(job.State),
+		"name": checkNameOf(&job), "status": "completed", "conclusion": conclusion(job.State),
 		"completed_at": time.Now().UTC().Format(time.RFC3339), "details_url": q.runURL(&job),
 		"output": checkOutput(job, job.Dir),
 	}

@@ -17,13 +17,13 @@ func (GH) HasCommit(repo, sha string) bool {
 	return exec.Command("gh", "api", "repos/"+repo+"/commits/"+sha, "--silent").Run() == nil
 }
 
-// Status posts a ci/local commit status.
-func (GH) Status(repo, sha, state, description string) error {
+// Status posts a commit status under context.
+func (GH) Status(repo, sha, context, state, description string) error {
 	if len(description) > 140 {
 		description = description[:140]
 	}
 	out, err := exec.Command("gh", "api", "-X", "POST", "repos/"+repo+"/statuses/"+sha,
-		"-f", "state="+state, "-f", "context="+Context, "-f", "description="+description).CombinedOutput()
+		"-f", "state="+state, "-f", "context="+context, "-f", "description="+description).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(out)))
 	}
@@ -79,7 +79,7 @@ func (GH) Commit(repo, sha string) (CommitInfo, error) {
 		return info, err
 	}
 	for _, st := range status.Statuses {
-		if st.Context != Context {
+		if st.Context != Context && st.Context != HeavyContext {
 			info.Checks = append(info.Checks, Check{Name: st.Context, State: st.State, URL: st.URL})
 		}
 	}

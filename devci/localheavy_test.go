@@ -1,0 +1,74 @@
+package serve
+
+import (
+	"context"
+	"os"
+	"strings"
+	"testing"
+)
+
+// heavyPinned records its arguments and the variables that keep a heavy run off the light run's
+// PR comment and report, then sleeps for the commit's heavy-sleep file.
+const heavyPinned = "#!/bin/sh\necho \"pinned $* comment=$LOCAL_CI_NO_COMMENT report=$LOCAL_CI_NO_REPORT\" >>\"$PINNED_LOG\"\n[ -f heavy-sleep ] && sleep \"$(cat heavy-sleep)\"\nexit \"$(cat code)\"\n"
+
+func TestRunHeavyHere(t *testing.T) {
+	f := newFixture(t)
+	log := t.TempDir() + "/pinned.log"
+	t.Setenv("PINNED_LOG", log)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	q := f.queue(ctx, Options{})
+	sha := f.commit("feature", map[string]string{"code": "0", "scripts/local-ci": heavyPinned, "Makefile": "ci-heavy:\n\t@true\n"})
+	light := waitFor(t, q, f.enqueue(q, sha, "feature").ID, Passed)
+
+	h, err := q.RunHeavyHere(light.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, _ := q.RunHeavyHere(light.ID)
+	if again.ID != h.ID {
+		t.Errorf("a second click queued run %d beside %d", again.ID, h.ID)
+	}
+	waitFor(t, q, h.ID, Passed)
+	b, _ := os.ReadFile(log)
+	if got := strings.TrimSpace(string(b)); got != "pinned local-ci --sha "+sha+" --branch feature --target ci-heavy --context ci/local-heavy comment=1 report=1" {
+		t.Errorf("heavy run called %q", got)
+	}
+	if !strings.Contains(f.gh.posted(), short(sha)+" ci/local-heavy pending queued on testhost") {
+		t.Errorf("no ci/local-heavy pending: %s", f.gh.posted())
+	}
+	if _, err := q.RunHeavyHere(h.ID); err == nil {
+		t.Error("a heavy run started another heavy run")
+	}
+
+	bare := f.commit("other", map[string]string{"code": "0", "scripts/local-ci": heavyPinned, "Makefile": "ci:\n\t@true\n"})
+	plain := waitFor(t, q, f.enqueue(q, bare, "other").ID, Passed)
+	nh, _ := q.RunHeavyHere(plain.ID)
+	if got := waitFor(t, q, nh.ID, Errored); !strings.Contains(got.Err, "has no make ci-heavy") {
+		t.Errorf("a commit without ci-heavy: %q", got.Err)
+	}
+}
+
+func TestHeavyLaneRunsOneAtATime(t *testing.T) {
+	f := newFixture(t)
+	t.Setenv("PINNED_LOG", t.TempDir()+"/pinned.log")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	q := f.queue(ctx, Options{})
+	files := map[string]string{"code": "0", "scripts/local-ci": heavyPinned, "Makefile": "ci-heavy:\n\t@true\n", "heavy-sleep": "1"}
+	a := waitFor(t, q, f.enqueue(q, f.commit("a", files), "a").ID, Passed)
+	b := waitFor(t, q, f.enqueue(q, f.commit("b", files), "b").ID, Passed)
+
+	ha, _ := q.RunHeavyHere(a.ID)
+	waitFor(t, q, ha.ID, Running)
+	hb, _ := q.RunHeavyHere(b.ID)
+	if got := waitFor(t, q, hb.ID, Queued, Running); got.State != Queued {
+		t.Errorf("a second heavy run started beside the first")
+	}
+	light := f.enqueue(q, f.commit("c", map[string]string{"code": "0"}), "c")
+	waitFor(t, q, light.ID, Passed)
+	if j, _ := q.Job(ha.ID); j.State != Running {
+		t.Errorf("the light run waited for the heavy lane (heavy is %s)", j.State)
+	}
+	waitFor(t, q, hb.ID, Passed)
+}
