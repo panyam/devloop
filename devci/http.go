@@ -2,6 +2,7 @@ package devci
 
 import (
 	"bufio"
+	_ "embed"
 	"encoding/json"
 	"fmt"
 	"html/template"
@@ -623,13 +624,50 @@ button.open-pr{font-size:12px;padding:.05rem .45rem;border:1px solid #1f6feb;col
 .pill.skipped,.pill.superseded{background:#f0f0f0}
 </style>`
 
-var runPage = template.Must(template.New("run").Funcs(funcs).Funcs(template.FuncMap{"mark": stageMark}).Parse(stripTmpl + `<!DOCTYPE html>
-<html><head><title>#{{.ID}} {{.Repo}} {{short .SHA}}</title>` + style + pipelineStyle + `</head><body>
+//go:embed logview.js
+var logviewJS string
+
+//go:embed run.js
+var runJS string
+
+const runStyle = `<style>
+#run{display:grid;grid-template-columns:18rem minmax(0,1fr);gap:1.5rem;align-items:start}
+#side{position:sticky;top:1rem;display:flex;flex-direction:column;gap:2px;border-right:1px solid #e3e3e3;padding-right:.8rem}
+#side a{display:flex;gap:.4rem;padding:.3rem .5rem;border-radius:6px;color:#222;text-decoration:none;white-space:nowrap}
+#side .nm{overflow:hidden;text-overflow:ellipsis}#side .mark{flex:none}
+#side a:hover{background:#f3f3f5}#side a.on{background:#e8effd;font-weight:600}
+#side a.passed .mark{color:#176f2c}#side a.failed{color:#b42318}
+#side .dur{flex:none;margin-left:auto;padding-left:.5rem;color:#777;font-weight:400;font-size:12px}
+.side-head{margin:.8rem .5rem .2rem;color:#777;font-size:12px;font-weight:600}#side .none{margin:.2rem .5rem;color:#777}
+main{min-width:0}main h2:first-child{margin-top:0}.note{color:#555}
+.pane-head{display:flex;gap:.8rem;align-items:baseline}.pane-head h2{margin:0 0 .6rem}#step-details{color:#555}
+.logview{font:12px/1.5 ui-monospace,monospace;background:#f6f6f6;border-radius:6px;padding:.5rem 0;overflow:auto}
+.logview .ln{display:flex;white-space:pre-wrap;word-break:break-all}
+.logview .ln>a{flex:none;width:4rem;padding-right:1rem;text-align:right;color:#999;text-decoration:none;user-select:none}
+.logview .ln:target,.logview .ln.hl{background:#fff3c4}.logview .ln>a:hover{color:#1f6feb}
+.a-b{font-weight:700}.a-dim{opacity:.7}
+.a-fg0{color:#24292f}.a-fg1{color:#cf222e}.a-fg2{color:#116329}.a-fg3{color:#9a6700}.a-fg4{color:#0550ae}.a-fg5{color:#8250df}.a-fg6{color:#1b7c83}.a-fg7{color:#6e7781}
+.a-fg8{color:#57606a}.a-fg9{color:#a40e26}.a-fg10{color:#1a7f37}.a-fg11{color:#7d4e00}.a-fg12{color:#0969da}.a-fg13{color:#a475f9}.a-fg14{color:#3192aa}.a-fg15{color:#8c959f}
+.a-bg1{background:#ffebe9}.a-bg2{background:#dafbe1}.a-bg3{background:#fff8c5}.a-bg4{background:#ddf4ff}.a-bg5{background:#fbefff}.a-bg6{background:#d8f8f5}
+</style>`
+
+var runPage = template.Must(template.New("run").Funcs(funcs).Funcs(template.FuncMap{"mark": stageMark, "runJS": func() template.JS { return template.JS(logviewJS + "\n" + runJS) }}).Parse(stripTmpl + `<!DOCTYPE html>
+<html><head><title>#{{.ID}} {{.Repo}} {{short .SHA}}</title>` + style + pipelineStyle + runStyle + `</head><body data-run="{{.ID}}"{{if .Done}} data-done="1"{{end}}>
 <p><a href="/">All runs</a></p>
 <h1>#{{.ID}} {{.Repo}} <code>{{short .SHA}}</code></h1>
 <p>Branch <code>{{.Branch}}</code>, <span id="state" class="{{.State}}">{{.State}}</span>
 {{if .SupersededBy}}by <code>{{short .SupersededBy}}</code>{{end}} {{if .Err}}: {{.Err}}{{end}}
 {{if .Done}} <button id="rerun">Re-run</button> <span id="rerun-result"></span>{{end}}</p>
+<div id="run">
+<nav id="side">
+<a href="#summary" data-pane="summary">Summary</a>
+<a href="#output" data-pane="output">Run output</a>
+<div class="side-head">Steps</div>
+<div id="step-nav">{{range .Steps}}<a href="#{{.Name}}" data-pane="step" data-step="{{.Name}}" data-log="{{.Log}}" data-details="{{.Details}}" class="{{if .Passed}}passed{{else}}failed{{end}}" title="{{.Name}}"><span class="mark">{{if .Passed}}✓{{else}}✗{{end}}</span><span class="nm">{{.Name}}</span><span class="dur">{{.Duration}}</span></a>
+{{else}}<p class="none">No steps yet.</p>{{end}}</div>
+</nav>
+<main>
+<section id="pane-summary">
 {{if eq .Kind "main"}}<p>The daemon started this run: it's a new head of <code>{{.Branch}}</code>.</p>{{end}}
 {{if eq .Kind "heavy"}}<p>A heavy run: <code>make ci-heavy</code> on this commit, posting <code>ci/local-heavy</code>.</p>
 {{if .SARIF}}<p>Uploaded to code scanning: {{range .SARIF}}<code>{{.}}</code> {{end}}(<a href="https://github.com/{{.Repo}}/security/code-scanning">alerts</a>)</p>{{end}}
@@ -650,11 +688,11 @@ var runPage = template.Must(template.New("run").Funcs(funcs).Funcs(template.Func
 {{if .Direct}}<p>Direct commits:</p><ul>{{range .Direct}}<li><code>{{.}}</code></li>{{end}}</ul>{{end}}
 {{end}}
 <h2>Steps</h2>
-<table id="steps"><tr><th>Step</th><th>Result</th><th>Details</th></tr>
-{{range .Steps}}<tr><td>{{if .Log}}<a href="/runs/{{$.ID}}/files/{{.Log}}">{{.Name}}</a>{{else}}{{.Name}}{{end}}</td>
-<td class="{{if .Passed}}passed{{else}}failed{{end}}">{{if .Passed}}pass{{else}}FAIL{{end}}</td><td>{{.Details}}</td></tr>
-{{if and (not .Passed) .Log}}<tr><td colspan="3"><details open><summary>Last 40 lines of {{.Log}}</summary><pre class="tail" data-log="/runs/{{$.ID}}/files/{{.Log}}"></pre></details></td></tr>{{end}}
-{{else}}<tr><td colspan="3">No steps yet. A step is a <code>ci: &lt;step&gt; pass|FAIL, &lt;details&gt;</code> line.</td></tr>{{end}}
+<table id="steps"><tr><th>Step</th><th>Result</th><th>Details</th><th>Log</th></tr>
+{{range .Steps}}<tr><td><a href="#{{.Name}}">{{.Name}}</a></td>
+<td class="{{if .Passed}}passed{{else}}failed{{end}}">{{if .Passed}}pass{{else}}FAIL{{end}}</td><td>{{.Details}}</td>
+<td>{{if .Log}}<a href="/runs/{{$.ID}}/files/{{.Log}}">{{.Log}}</a>{{end}}</td></tr>
+{{else}}<tr><td colspan="4">No steps yet. A step is a <code>ci: &lt;step&gt; pass|FAIL, &lt;details&gt;</code> line.</td></tr>{{end}}
 </table>
 <h2>GitHub checks</h2>
 <p>GitHub's own results for this commit. A release's heavy jobs (CodeQL, images, docs, conformance) run on its tag and show here once the release is published.</p>
@@ -670,78 +708,12 @@ A release's <code>local-heavy-gate</code> job skips GitHub's heavy jobs when tha
 <h2>Artifacts</h2>
 <ul id="files">{{range .Files}}<li><a href="/runs/{{$.ID}}/files/{{.Path}}">{{.Path}}</a> ({{.Size}} bytes)</li>
 {{else}}<li>None. make writes them to <code>$LOCAL_CI_ARTIFACTS</code>.</li>{{end}}</ul>
-<h2>Log</h2>
-<pre id="log"></pre>
-<script>
-const log = document.getElementById("log"), state = document.getElementById("state");
-const es = new EventSource("/runs/{{.ID}}/log");
-// Lines arrive one event each, and are appended as one text node per frame: adding them to
-// textContent one by one re-copies the whole log each time, which stalls on a long log.
-let lines = [], queued = false;
-const flush = () => {
-  queued = false;
-  if (!lines.length) return;
-  log.append(document.createTextNode(lines.join("\n") + "\n"));
-  lines = [];
-  log.scrollTop = log.scrollHeight;
-};
-es.onmessage = e => { lines.push(e.data); if (!queued) { queued = true; requestAnimationFrame(flush); } };
-// A running page reloads when the run finishes, so the steps and artifacts show in full.
-es.addEventListener("done", e => { es.close(); flush(); if (state.textContent !== e.data) location.reload(); });
-// Heavy checks: the release workflows, dispatched on the run's branch without a release.
-const heavy = document.getElementById("heavy");
-const h = s => String(s).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"})[c]);
-fetch("/runs/{{.ID}}/heavy").then(async r => {
-  if (!r.ok) { heavy.innerHTML = "<p>" + h(await r.text()) + "</p>"; return; }
-  const d = await r.json(), ws = d.workflows || [];
-  if (!ws.length) { heavy.innerHTML = "<p>No workflow here runs on a release and by hand.</p>"; return; }
-  heavy.innerHTML = "<p>A release runs these. This button runs them on <code>" + h(d.branch) + "</code> without one. Their results show under GitHub checks.</p>" +
-    (d.moved ? '<p class="failed"><code>' + h(d.branch) + "</code> is at <code>" + h(d.head.slice(0, 12)) + "</code> now, so they would run that commit, not this run's.</p>" : "") +
-    ws.map(w => '<label><input type="checkbox" value="' + h(w.file) + '"' + (w.publishes ? "" : " checked") + "> " + h(w.name) +
-      " <code>" + h(w.file) + "</code>" + (w.publishes ? ' <span class="failed">deploys or publishes</span>' : "") + "</label><br>").join("") +
-    '<p><button id="run-heavy">Run on ' + h(d.branch) + '</button> <span id="heavy-result"></span></p>';
-  document.getElementById("run-heavy").onclick = async () => {
-    const files = [...heavy.querySelectorAll("input:checked")].map(i => i.value), out = document.getElementById("heavy-result");
-    out.textContent = "Starting…";
-    const res = await fetch("/runs/{{.ID}}/heavy", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({workflows: files})});
-    const body = await res.json();
-    out.textContent = (body.started && body.started.length ? "Started " + body.started.join(", ") + ". " : "") + (body.error || "Reload in a minute for their results.");
-  };
-});
-const op = document.getElementById("open-pr");
-if (op) op.onclick = async () => {
-  op.disabled = true;
-  const res = await fetch("/runs/{{.ID}}/open-pr", {method: "POST", headers: {"Content-Type": "application/json"}, body: "{}"});
-  const body = await res.json();
-  document.getElementById("open-pr-result").innerHTML = body.url ? 'Opened <a href="' + body.url + '">#' + body.number + "</a>." : h(body.error);
-  if (!body.url) op.disabled = false;
-};
-const rr = document.getElementById("rerun");
-if (rr) rr.onclick = async () => {
-  const res = await fetch("/runs/{{.ID}}/rerun", {method: "POST", headers: {"Content-Type": "application/json"}, body: "{}"});
-  const body = await res.json();
-  if (body.id) location.href = "/runs/" + body.id;
-  else document.getElementById("rerun-result").textContent = body.error;
-};
-const hl = document.getElementById("heavy-local");
-if (hl) hl.onclick = async () => {
-  const out = document.getElementById("heavy-local-result");
-  const res = await fetch("/runs/{{.ID}}/heavy-local", {method: "POST", headers: {"Content-Type": "application/json"}, body: "{}"});
-  const body = await res.json();
-  out.innerHTML = body.error ? h(body.error) : 'Queued <a href="/runs/' + body.id + '">run #' + body.id + "</a>.";
-};
-// Failed steps show their log's last 40 lines.
-for (const pre of document.querySelectorAll("pre.tail")) {
-  fetch(pre.dataset.log).then(r => r.text()).then(t => { pre.textContent = t.trimEnd().split("\n").slice(-40).join("\n"); pre.scrollTop = pre.scrollHeight; });
-}
-{{if not .Done}}// While it runs, the step table follows /steps.
-const steps = document.getElementById("steps");
-const esc = s => s.replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"})[c]);
-const poll = setInterval(() => fetch("/runs/{{.ID}}/steps").then(r => r.json()).then(list => {
-  steps.innerHTML = "<tr><th>Step</th><th>Result</th><th>Details</th></tr>" + (list || []).map(s =>
-    "<tr><td>" + (s.log ? '<a href="/runs/{{.ID}}/files/' + esc(s.log) + '">' + esc(s.name) + "</a>" : esc(s.name)) +
-    '</td><td class="' + (s.passed ? "passed" : "failed") + '">' + (s.passed ? "pass" : "FAIL") +
-    "</td><td>" + esc(s.details || "") + "</td></tr>").join("");
-}), 3000);
-es.addEventListener("done", () => clearInterval(poll));{{end}}
-</script></body></html>`))
+</section>
+<section id="pane-output" hidden><h2>Run output</h2>
+<p class="note">What the run printed outside its steps' own logs: the commit, the step lines, the summary and the verdict, and any setup failure.</p>
+<pre id="log"></pre></section>
+<section id="pane-step" hidden><div class="pane-head"><h2 id="step-name"></h2> <span id="step-details"></span> <a id="step-raw">raw</a></div>
+<div id="step-log" class="logview"></div></section>
+</main>
+</div>
+<script>{{runJS}}</script></body></html>`))

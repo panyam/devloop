@@ -16,7 +16,12 @@ type Step struct {
 	Details string `json:"details,omitempty"`
 	// Log is the step's own log in the run's artifacts folder, <name>.log, when ci.sh wrote one.
 	Log string `json:"log,omitempty"`
+	// Duration is the leading duration of Details, such as 137s or 1m12s, or "" when Details
+	// doesn't start with one.
+	Duration string `json:"duration,omitempty"`
 }
+
+var leadingDuration = regexp.MustCompile(`^(?:\d+(?:\.\d+)?ms|(?:\d+h)?(?:\d+m)?(?:\d+(?:\.\d+)?s)?)\b`)
 
 var stepLine = regexp.MustCompile(`^ci: ([^ ,]+) (pass|PASS|fail|FAIL)[,:]? ?(.*)$`)
 
@@ -37,7 +42,7 @@ func Steps(j Job) []Step {
 		if m == nil {
 			continue
 		}
-		s := Step{Name: m[1], Passed: strings.EqualFold(m[2], "pass"), Details: m[3]}
+		s := Step{Name: m[1], Passed: strings.EqualFold(m[2], "pass"), Details: m[3], Duration: leadingDuration.FindString(m[3])}
 		if j.Artifacts != "" {
 			if _, err := os.Stat(filepath.Join(j.Artifacts, s.Name+".log")); err == nil {
 				s.Log = s.Name + ".log"

@@ -25,10 +25,10 @@ ci: lint fail
 	got := Steps(Job{Log: log, Artifacts: art})
 	want := []Step{
 		{Name: "workflows", Passed: true, Details: "workflows only run make ci-<group>"},
-		{Name: "test", Passed: false, Details: "12s. Log: /tmp/x/test.log", Log: "test.log"},
+		{Name: "test", Passed: false, Details: "12s. Log: /tmp/x/test.log", Log: "test.log", Duration: "12s"},
 		{Name: "zap", Passed: true, Details: "report only"},
 		{Name: "lint", Passed: false},
-		{Name: "crlf", Passed: true, Details: "1s"},
+		{Name: "crlf", Passed: true, Details: "1s", Duration: "1s"},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("Steps =\n%+v\nwant\n%+v", got, want)

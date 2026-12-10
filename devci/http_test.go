@@ -99,7 +99,7 @@ func TestHTTP(t *testing.T) {
 			t.Errorf("/files/%s served a file outside the folder: %q", p, body)
 		}
 	}
-	if _, page := get(fmt.Sprintf("/runs/%d", j.ID), ""); !strings.Contains(page, `href="/runs/1/files/build.log">build</a>`) || !strings.Contains(page, "build.log</a> (6 bytes)") {
+	if _, page := get(fmt.Sprintf("/runs/%d", j.ID), ""); !strings.Contains(page, `href="#build">build</a>`) || !strings.Contains(page, `href="/runs/1/files/build.log">build.log</a>`) || !strings.Contains(page, "build.log</a> (6 bytes)") {
 		t.Errorf("run page lacks the step or the artifact: %s", page)
 	}
 	if _, page := get("/?repo=panyam/fake", ""); !strings.Contains(page, short(sha)) || !strings.Contains(page, "1 passed") {
