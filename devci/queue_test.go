@@ -20,6 +20,8 @@ type fakeGH struct {
 	dispatched []string          // "<workflow> <ref>"
 	modes      map[string]string // repo -> CI_MODE
 	sarifs     []string          // "<sha12> <ref> <file>"
+	prs        []PRInfo
+	releases   []ReleaseInfo
 }
 
 func (f *fakeGH) UploadSARIF(_, sha, ref, path string) error {
@@ -27,6 +29,18 @@ func (f *fakeGH) UploadSARIF(_, sha, ref, path string) error {
 	defer f.mu.Unlock()
 	f.sarifs = append(f.sarifs, short(sha)+" "+ref+" "+filepath.Base(path))
 	return nil
+}
+
+func (f *fakeGH) PRs(repo string) ([]PRInfo, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]PRInfo(nil), f.prs...), nil
+}
+
+func (f *fakeGH) Releases(repo string) ([]ReleaseInfo, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]ReleaseInfo(nil), f.releases...), nil
 }
 
 func (f *fakeGH) Mode(repo string) (string, error) {

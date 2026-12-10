@@ -113,6 +113,30 @@ type GitHub interface {
 	Mode(repo string) (string, error)
 	// UploadSARIF sends a SARIF file to code scanning for sha on ref.
 	UploadSARIF(repo, sha, ref, path string) error
+	// PRs returns the repo's most recently updated pull requests, newest first.
+	PRs(repo string) ([]PRInfo, error)
+	// Releases returns the repo's newest GitHub Releases, newest first.
+	Releases(repo string) ([]ReleaseInfo, error)
+}
+
+// PRInfo is a pull request as the pipeline sees it.
+type PRInfo struct {
+	Number int    `json:"number"`
+	Title  string `json:"title"`
+	State  string `json:"state"` // open, closed or merged
+	URL    string `json:"url"`
+	Head   string `json:"head"`   // the head commit
+	Branch string `json:"branch"` // the head branch
+	Merge  string `json:"merge"`  // the merge commit, once merged
+	Auto   bool   `json:"auto"`   // auto-merge is on
+}
+
+// ReleaseInfo is a GitHub Release. Drafts aren't published, so they don't count as released.
+type ReleaseInfo struct {
+	Tag        string `json:"tag"`
+	Draft      bool   `json:"draft"`
+	Prerelease bool   `json:"prerelease"`
+	URL        string `json:"url"`
 }
 
 // Options configure a Queue. Zero values take the defaults.
