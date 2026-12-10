@@ -1,5 +1,5 @@
 
-install: install-dagbump install-forgemirror
+install: install-dagbump install-forgemirror install-devci
 	date > .LAST_BUILT_AT
 	go build -o ${GOBIN}/devloop main.go
 
@@ -8,6 +8,10 @@ install-dagbump:
 
 install-forgemirror:
 	go install ./cmd/forgemirror
+
+# Installs devci to GOBIN. `devci install` then copies it into place and restarts the daemon.
+install-devci:
+	go install ./cmd/devci
 
 # TestHookToRun runs ci-actions's hook scripts from devci/testdata/hook. This copies them again.
 CI_ACTIONS ?= ../ci-actions
