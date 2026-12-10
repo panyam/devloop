@@ -244,16 +244,22 @@ func Handler(q *Queue) http.Handler {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		http.ServeFile(w, r, j.Log)
 	})
+	return Guard(mux)
+}
+
+// Guard answers a request only when it's addressed to a loopback name (see allowedHosts), so a
+// web page can't reach h through a domain that resolves to 127.0.0.1.
+func Guard(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		host := r.Host
-		if h, _, err := net.SplitHostPort(host); err == nil {
-			host = h
+		if hh, _, err := net.SplitHostPort(host); err == nil {
+			host = hh
 		}
 		if !allowedHosts[strings.ToLower(strings.Trim(host, "[]"))] {
 			http.Error(w, "local-ci-serve answers only 127.0.0.1, localhost, localci and local-ci", http.StatusMisdirectedRequest)
 			return
 		}
-		mux.ServeHTTP(w, r)
+		h.ServeHTTP(w, r)
 	})
 }
 
