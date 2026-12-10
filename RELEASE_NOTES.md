@@ -1,5 +1,16 @@
 # Devloop Release Notes
 
+## [v0.7.0] - 2026-12-10
+
+This release adds devci, the local-ci daemon, which moved here from panyam/ci-actions with its history.
+
+Added
+- `devci` runs local-ci in the background for every repo on the machine. In `CI_MODE=local`, ci-actions's pre-push hook hands it each pushed commit. It runs CI, posts `ci/local` and a check run, watches default branches, tags releases, and serves a dashboard at http://127.0.0.1:7317. It was `local-ci-serve` in ci-actions up to v0.5.1 (PR 95).
+- `devci install` copies the binary into `~/.cache/local-ci/serve/bin` and starts it at login on macOS. It replaces local-ci-serve's launch agent and keeps its state, port and GitHub App. `devci status`, `devci stop` and `devci serve` replace ci-actions's `serve.sh` (PR 95).
+- `make install-devci` installs devci (PR 95).
+
+Install with `go install github.com/panyam/devloop/cmd/devci@v0.7.0`, then run `devci install`.
+
 ## [v0.6.2] - 2026-12-09
 
 A fix release so dagbump plans from origin's tags, stops a release whose version moved after the plan, and reads a package listed in both peer and dev dependencies the same way on every run.
