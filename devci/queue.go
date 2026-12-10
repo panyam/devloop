@@ -116,6 +116,8 @@ type Options struct {
 	// URL is where the dashboard answers, for check runs' details links; default
 	// http://localci:7317.
 	URL string
+	// GitHubAPI is GitHub's REST API root for the App setup; default https://api.github.com.
+	GitHubAPI string
 }
 
 // Queue holds the jobs and runs them.
@@ -171,6 +173,9 @@ func New(opts Options, gh GitHub) (*Queue, error) {
 			cache = filepath.Join(home, ".cache")
 		}
 		opts.RunnerRoots = []string{filepath.Join(cache, "ci-actions")}
+	}
+	if opts.GitHubAPI == "" {
+		opts.GitHubAPI = "https://api.github.com"
 	}
 	if opts.URL == "" {
 		opts.URL = "http://localci:7317"

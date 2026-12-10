@@ -28,6 +28,7 @@ import (
 //	GET  /runs/{id}/steps the steps as JSON (see Steps)
 //	GET  /runs/{id}/files every file in the run's artifacts folder as JSON
 //	GET  /runs/{id}/files/{path...}  one of those files
+//	GET  /setup/github-app the page that creates a GitHub App for check runs (see appSetup)
 //	GET  /runs/{id}/release the PRs and direct commits a release commit ships (see Release)
 //	GET  /runs/{id}/heavy the release workflows at the run's commit (see Heavy)
 //	POST /runs/{id}/heavy {"workflows": [...]} dispatches those on the run's branch
@@ -37,6 +38,9 @@ import (
 // which a browser can't send to another origin without asking first.
 func Handler(q *Queue) http.Handler {
 	mux := http.NewServeMux()
+	setup := &appSetup{q: q}
+	mux.HandleFunc("GET /setup/github-app", setup.page)
+	mux.HandleFunc("GET /setup/github-app/callback", setup.callback)
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "ok\n") })
 	mux.HandleFunc("POST /enqueue", func(w http.ResponseWriter, r *http.Request) {
 		if !jsonBody(w, r) {
