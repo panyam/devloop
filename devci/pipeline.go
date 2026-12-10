@@ -23,6 +23,7 @@ type Stage struct {
 	State string `json:"state"`
 	Text  string `json:"text"`
 	Link  string `json:"link,omitempty"`
+	RunID int    `json:"run_id,omitempty"` // the local run behind the stage, if any
 }
 
 // PRPipeline is one PR's stages, plus the nodes it feeds in the repo's DAG.
@@ -156,7 +157,7 @@ func (q *Queue) prPipeline(dir, repo string, pr PRInfo, jobs, mainRuns []Job, pu
 	light := Stage{Name: "light CI", State: StageNone, Text: "no local run"}
 	for _, j := range jobs { // newest first
 		if j.Repo == repo && j.SHA == pr.Head && j.Kind == KindPush && j.State != Superseded {
-			light = Stage{Name: "light CI", State: jobStage(j.State), Text: fmt.Sprintf("run #%d %s", j.ID, j.State), Link: fmt.Sprintf("/runs/%d", j.ID)}
+			light = Stage{Name: "light CI", State: jobStage(j.State), Text: fmt.Sprintf("run #%d %s", j.ID, j.State), Link: fmt.Sprintf("/runs/%d", j.ID), RunID: j.ID}
 			break
 		}
 	}
@@ -179,7 +180,7 @@ func (q *Queue) prPipeline(dir, repo string, pr PRInfo, jobs, mainRuns []Job, pu
 	main := Stage{Name: "main run", State: StageNone, Text: "waiting for the watcher"}
 	for _, j := range mainRuns {
 		if j.SHA == pr.Merge || isAncestor(dir, pr.Merge, j.SHA) {
-			main = Stage{Name: "main run", State: jobStage(j.State), Text: fmt.Sprintf("run #%d %s", j.ID, j.State), Link: fmt.Sprintf("/runs/%d", j.ID)}
+			main = Stage{Name: "main run", State: jobStage(j.State), Text: fmt.Sprintf("run #%d %s", j.ID, j.State), Link: fmt.Sprintf("/runs/%d", j.ID), RunID: j.ID}
 			if j.SHA != pr.Merge {
 				main.Text = fmt.Sprintf("covered by run #%d, %s", j.ID, j.State)
 			}
@@ -248,7 +249,7 @@ func (q *Queue) heavyStage(dir, repo, tag string, jobs []Job) Stage {
 			case StageRunning:
 				busy = append(busy, "local heavy")
 			}
-			st.Link = fmt.Sprintf("/runs/%d", j.ID)
+			st.Link, st.RunID = fmt.Sprintf("/runs/%d", j.ID), j.ID
 			break
 		}
 	}

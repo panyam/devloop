@@ -169,13 +169,13 @@ func (GH) UploadSARIF(repo, sha, ref, path string) error {
 // PRs reads the 50 most recently updated pull requests.
 func (GH) PRs(repo string) ([]PRInfo, error) {
 	var raw []struct {
-		Number         int    `json:"number"`
-		Title          string `json:"title"`
-		State          string `json:"state"`
-		MergedAt       string `json:"merged_at"`
-		MergeCommitSHA string `json:"merge_commit_sha"`
-		URL            string `json:"html_url"`
-		AutoMerge      any    `json:"auto_merge"`
+		Number         int        `json:"number"`
+		Title          string     `json:"title"`
+		State          string     `json:"state"`
+		MergedAt       *time.Time `json:"merged_at"`
+		MergeCommitSHA string     `json:"merge_commit_sha"`
+		URL            string     `json:"html_url"`
+		AutoMerge      any        `json:"auto_merge"`
 		Head           struct {
 			SHA string `json:"sha"`
 			Ref string `json:"ref"`
@@ -188,8 +188,8 @@ func (GH) PRs(repo string) ([]PRInfo, error) {
 	for _, p := range raw {
 		pr := PRInfo{Number: p.Number, Title: p.Title, State: p.State, URL: p.URL, Head: p.Head.SHA, Branch: p.Head.Ref, Auto: p.AutoMerge != nil}
 		// An open PR's merge_commit_sha is GitHub's test merge, not a commit on the branch.
-		if p.MergedAt != "" {
-			pr.State, pr.Merge = "merged", p.MergeCommitSHA
+		if p.MergedAt != nil {
+			pr.State, pr.Merge, pr.MergedAt = "merged", p.MergeCommitSHA, *p.MergedAt
 		}
 		out = append(out, pr)
 	}

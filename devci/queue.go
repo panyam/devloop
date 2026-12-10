@@ -133,6 +133,8 @@ type PRInfo struct {
 	Branch string `json:"branch"` // the head branch
 	Merge  string `json:"merge"`  // the merge commit, once merged
 	Auto   bool   `json:"auto"`   // auto-merge is on
+	// MergedAt is when it merged, zero while open.
+	MergedAt time.Time `json:"merged_at,omitzero"`
 }
 
 // ReleaseInfo is a GitHub Release. Drafts aren't published, so they don't count as released.
