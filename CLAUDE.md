@@ -16,7 +16,9 @@
 - Proto files are automatically regenerated when changed - DO NOT run buf generate commands.
 
 ## Test Instructions
-- Run tests with `make test`. CI (`.github/workflows/test.yml`) runs the same target on Linux.
+- Run tests with `make test`. CI lives in `scripts/ci.sh`: `make ci` runs every group, and
+  `.github/workflows/test.yml` sets up Go and runs `make ci-test` on Linux. Workflows only set up
+  tools and call `make ci-<group>` (panyam/ci-actions local-ci). `make hooks` installs the pre-push hook.
 - CI runs only for PRs into main and pushes to main. A PR stacked on another branch gets no run
   until it is retargeted to main, so retarget it before merging (PR 52).
 - CI runs on Linux, where `sh` is dash and file watching uses inotify. Shell syntax, process
