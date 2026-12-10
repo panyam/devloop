@@ -26,10 +26,31 @@ const (
 	Failed     = "failed"
 	Superseded = "superseded" // a newer push to the same branch replaced it
 	Errored    = "error"      // it couldn't run; Err says why
+	Skipped    = "skipped"    // it didn't need to run; Err says why
 )
 
 // Context is the commit status context the queue posts, the same one local-ci.sh posts.
 const Context = "ci/local"
+
+// Job kinds. A push job runs the runner its request names. The daemon starts main jobs itself
+// (see Watch), so they run the scripts/local-ci that the commit pins, as the pre-push hook does.
+const (
+	KindPush  = ""
+	KindMain  = "main"
+	KindHeavy = "heavy" // make ci-heavy on a run's commit, from the run page's button
+)
+
+// HeavyContext is the commit status a heavy job posts. A release workflow's local-heavy-gate job
+// reads it to skip GitHub's heavy jobs.
+const HeavyContext = "ci/local-heavy"
+
+// contextOf is the status a job posts under.
+func contextOf(j *Job) string {
+	if j.Kind == KindHeavy {
+		return HeavyContext
+	}
+	return Context
+}
 
 // Request is what the pre-push hook sends for one pushed commit.
 type Request struct {
@@ -38,6 +59,7 @@ type Request struct {
 	SHA    string `json:"sha"`    // the full commit hash
 	Branch string `json:"branch"` // the branch pushed, empty for none
 	Runner string `json:"runner"` // the hook's local-ci.sh, so a run uses the repo's pinned ci-actions
+	Kind   string `json:"kind,omitempty"`
 }
 
 // Job is one commit's run.
@@ -60,6 +82,14 @@ type Job struct {
 	Tags   []string  `json:"tags,omitempty"`
 	Checks []Check   `json:"checks,omitempty"`
 	Linked time.Time `json:"linked,omitzero"`
+	// Tagged is what make tag-next did after a main job passed (see tagNext).
+	Tagged *TagResult `json:"tagged,omitempty"`
+	// CheckRun is the job's check run on GitHub, when an App is set (see startCheck).
+	CheckRun int64  `json:"check_run,omitempty"`
+	CheckErr string `json:"check_err,omitempty"`
+	// SARIF lists the code-scanning results a heavy job uploaded (see uploadSARIF).
+	SARIF    []string `json:"sarif,omitempty"`
+	SARIFErr string   `json:"sarif_err,omitempty"`
 }
 
 // Done reports whether the job has finished, one way or another.
@@ -71,14 +101,18 @@ func (j *Job) Done() bool {
 type GitHub interface {
 	// HasCommit reports whether repo has sha, which it won't until the push lands.
 	HasCommit(repo, sha string) bool
-	// Status posts a commit status under Context.
-	Status(repo, sha, state, description string) error
+	// Status posts a commit status under context, such as Context or HeavyContext.
+	Status(repo, sha, context, state, description string) error
 	// Commit returns the PRs that contain sha and GitHub's other checks on it.
 	Commit(repo, sha string) (CommitInfo, error)
 	// BranchHead returns the branch's commit on GitHub.
 	BranchHead(repo, branch string) (string, error)
 	// Dispatch starts a workflow_dispatch run of the workflow file on ref.
 	Dispatch(repo, workflow, ref string) error
+	// Mode returns the repo's CI_MODE variable, empty when it's unset.
+	Mode(repo string) (string, error)
+	// UploadSARIF sends a SARIF file to code scanning for sha on ref.
+	UploadSARIF(repo, sha, ref, path string) error
 }
 
 // Options configure a Queue. Zero values take the defaults.
@@ -94,6 +128,14 @@ type Options struct {
 	RunnerRoots []string
 	// Keep is how many finished runs to keep, with their logs and artifacts; default 500.
 	Keep int
+	// App, when set, makes each run post a check run as well (see startCheck). SetApp
+	// replaces it.
+	App *App
+	// URL is where the dashboard answers, for check runs' details links; default
+	// http://localci:7317.
+	URL string
+	// GitHubAPI is GitHub's REST API root for the App setup; default https://api.github.com.
+	GitHubAPI string
 }
 
 // Queue holds the jobs and runs them.
@@ -101,12 +143,29 @@ type Queue struct {
 	opts   Options
 	gh     GitHub
 	ready  chan *Job
+	heavy  chan *Job // heavy jobs, one at a time, so light runs never wait behind them
 	mu     sync.Mutex
 	jobs   []*Job
 	nextID int
 	cancel map[int]context.CancelFunc // running and waiting jobs
 	wg     sync.WaitGroup
 	base   context.Context // Start's, which jobs enqueued over HTTP run under
+	watch  watchState
+	app    *App
+}
+
+// App returns the GitHub App runs post check runs as, or nil.
+func (q *Queue) App() *App {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.app
+}
+
+// SetApp makes later runs post check runs as app, as after the setup page saves one.
+func (q *Queue) SetApp(app *App) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.app = app
 }
 
 // New makes a queue and loads the jobs from Root's state.json. Call Start to run them.
@@ -134,11 +193,17 @@ func New(opts Options, gh GitHub) (*Queue, error) {
 		}
 		opts.RunnerRoots = []string{filepath.Join(cache, "ci-actions")}
 	}
+	if opts.GitHubAPI == "" {
+		opts.GitHubAPI = "https://api.github.com"
+	}
+	if opts.URL == "" {
+		opts.URL = "http://localci:7317"
+	}
 	if opts.Host == "" {
 		opts.Host, _ = os.Hostname()
 		opts.Host, _, _ = strings.Cut(opts.Host, ".")
 	}
-	q := &Queue{opts: opts, gh: gh, ready: make(chan *Job, 1024), cancel: map[int]context.CancelFunc{}}
+	q := &Queue{opts: opts, gh: gh, ready: make(chan *Job, 1024), heavy: make(chan *Job, 1024), cancel: map[int]context.CancelFunc{}, app: opts.App}
 	if err := q.load(); err != nil {
 		return nil, err
 	}
@@ -152,8 +217,10 @@ func (q *Queue) Start(ctx context.Context) {
 	q.mu.Unlock()
 	for range q.opts.Workers {
 		q.wg.Add(1)
-		go q.worker(ctx)
+		go q.worker(ctx, q.ready)
 	}
+	q.wg.Add(1)
+	go q.worker(ctx, q.heavy)
 	q.mu.Lock()
 	var again []*Job
 	for _, j := range q.jobs {
@@ -188,18 +255,26 @@ func (q *Queue) Enqueue(req Request) (*Job, error) {
 	if req.Dir == "" || req.Repo == "" || req.SHA == "" || req.Runner == "" {
 		return nil, errors.New("dir, repo, sha and runner are required")
 	}
+	if req.Kind != KindPush {
+		return nil, errors.New("a request can only start a push run")
+	}
 	if err := q.checkRunner(req.Runner); err != nil {
 		return nil, err
 	}
+	return q.add(req), nil
+}
+
+// add queues a job for req, which the caller has checked.
+func (q *Queue) add(req Request) *Job {
 	q.mu.Lock()
 	q.nextID++
 	j := &Job{Request: req, ID: q.nextID, State: Waiting, Enqueued: time.Now()}
 	j.Log = filepath.Join(q.opts.Root, "logs", strings.ReplaceAll(req.Repo, "/", "_"), fmt.Sprintf("%d-%s.log", j.ID, short(req.SHA)))
 	j.Artifacts = filepath.Join(q.opts.Root, "artifacts", strings.ReplaceAll(req.Repo, "/", "_"), fmt.Sprintf("%d-%s", j.ID, short(req.SHA)))
 	var old []*Job
-	if req.Branch != "" && req.Branch != defaultBranch(req.Dir) {
+	if req.Kind != KindHeavy && req.Branch != "" && req.Branch != defaultBranch(req.Dir) {
 		for _, o := range q.jobs {
-			if !o.Done() && o.Repo == req.Repo && o.Branch == req.Branch && o.SHA != req.SHA {
+			if !o.Done() && o.Repo == req.Repo && o.Branch == req.Branch && o.SHA != req.SHA && o.Kind != KindHeavy {
 				o.State, o.SupersededBy, o.Finished = Superseded, req.SHA, time.Now()
 				if c := q.cancel[o.ID]; c != nil {
 					c()
@@ -214,9 +289,10 @@ func (q *Queue) Enqueue(req Request) (*Job, error) {
 	q.mu.Unlock()
 	for _, o := range old {
 		q.post(o, "error", "superseded by "+short(req.SHA))
+		q.finishCheck(o)
 	}
 	q.land(q.ctx(), j)
-	return j, nil
+	return j
 }
 
 // Jobs returns a copy of every job, newest first.
@@ -291,17 +367,21 @@ func (q *Queue) land(ctx context.Context, j *Job) {
 		}
 		q.post(j, "pending", "queued on "+q.opts.Host)
 		q.link(j)
-		q.ready <- j
+		if j.Kind == KindHeavy {
+			q.heavy <- j
+		} else {
+			q.ready <- j
+		}
 	}()
 }
 
-func (q *Queue) worker(ctx context.Context) {
+func (q *Queue) worker(ctx context.Context, jobs <-chan *Job) {
 	defer q.wg.Done()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case j := <-q.ready:
+		case j := <-jobs:
 			q.run(ctx, j)
 		}
 	}
@@ -325,9 +405,14 @@ func (q *Queue) run(ctx context.Context, j *Job) {
 	q.saveLocked()
 	q.mu.Unlock()
 	defer cancel()
+	q.startCheck(j)
 
 	state, msg := q.execute(jctx, j)
 	stopped := jctx.Err() != nil
+	if !stopped && j.Kind == KindHeavy {
+		// Before finish, so a heavy run counts as done once its results are uploaded.
+		q.uploadSARIF(j)
+	}
 	switch {
 	case stopped:
 		// Superseded, or the daemon is stopping. A stopping daemon leaves the job running in
@@ -337,6 +422,12 @@ func (q *Queue) run(ctx context.Context, j *Job) {
 		q.post(j, "error", "local-ci couldn't run on "+q.opts.Host)
 	default:
 		q.finish(j, state, msg)
+	}
+	if !stopped {
+		q.finishCheck(j)
+	}
+	if !stopped && j.Kind == KindMain && state == Passed {
+		q.tagNext(ctx, j)
 	}
 	if !stopped {
 		// A PR opened after the push, or a release's tags, exist by now.
@@ -371,7 +462,27 @@ func (q *Queue) execute(ctx context.Context, j *Job) (state, msg string) {
 	if j.Branch != "" {
 		args = append(args, "--branch", j.Branch)
 	}
-	cmd := exec.CommandContext(ctx, j.Runner, args...)
+	runner := j.Runner
+	env := append(cleanEnv(), "LOCAL_CI_ARTIFACTS="+j.Artifacts)
+	if j.Kind == KindHeavy {
+		if exec.Command("make", "-C", wt, "-n", "ci-heavy").Run() != nil {
+			fmt.Fprintf(logf, "local-ci serve: %s has no make ci-heavy\n", short(j.SHA))
+			return Errored, short(j.SHA) + " has no make ci-heavy"
+		}
+		// The light run's PR comment and ci-reports report stay as they are.
+		args = append(args, "--target", "ci-heavy", "--context", HeavyContext)
+		env = append(env, "LOCAL_CI_NO_COMMENT=1", "LOCAL_CI_NO_REPORT=1")
+	}
+	if j.Kind == KindMain || j.Kind == KindHeavy {
+		// The commit's own pin, run as the hook runs it: scripts/local-ci local-ci <args>.
+		if _, err := os.Stat(filepath.Join(wt, "scripts", "local-ci")); err != nil {
+			fmt.Fprintf(logf, "local-ci serve: %s has no scripts/local-ci\n", short(j.SHA))
+			return Errored, short(j.SHA) + " has no scripts/local-ci"
+		}
+		runner = "bash"
+		args = append([]string{"scripts/local-ci", "local-ci"}, args...)
+	}
+	cmd := exec.CommandContext(ctx, runner, args...)
 	cmd.Dir = wt
 	cmd.Stdout, cmd.Stderr = logf, logf
 	if err := os.RemoveAll(j.Artifacts); err != nil {
@@ -380,7 +491,7 @@ func (q *Queue) execute(ctx context.Context, j *Job) (state, msg string) {
 	if err := os.MkdirAll(j.Artifacts, 0o755); err != nil {
 		return Errored, err.Error()
 	}
-	cmd.Env = append(cleanEnv(), "LOCAL_CI_ARTIFACTS="+j.Artifacts)
+	cmd.Env = env
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	// make starts children of its own. Kill the whole group, so a superseded run stops.
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM) }
@@ -429,7 +540,7 @@ func (q *Queue) finish(j *Job, state, msg string) {
 }
 
 func (q *Queue) post(j *Job, state, desc string) {
-	if err := q.gh.Status(j.Repo, j.SHA, state, desc); err != nil {
+	if err := q.gh.Status(j.Repo, j.SHA, contextOf(j), state, desc); err != nil {
 		q.mu.Lock()
 		if j.Err == "" {
 			j.Err = "couldn't post " + state + ": " + err.Error()

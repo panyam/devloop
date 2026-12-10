@@ -1,9 +1,13 @@
 package serve
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
 	"time"
@@ -17,13 +21,13 @@ func (GH) HasCommit(repo, sha string) bool {
 	return exec.Command("gh", "api", "repos/"+repo+"/commits/"+sha, "--silent").Run() == nil
 }
 
-// Status posts a ci/local commit status.
-func (GH) Status(repo, sha, state, description string) error {
+// Status posts a commit status under context.
+func (GH) Status(repo, sha, context, state, description string) error {
 	if len(description) > 140 {
 		description = description[:140]
 	}
 	out, err := exec.Command("gh", "api", "-X", "POST", "repos/"+repo+"/statuses/"+sha,
-		"-f", "state="+state, "-f", "context="+Context, "-f", "description="+description).CombinedOutput()
+		"-f", "state="+state, "-f", "context="+context, "-f", "description="+description).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(out)))
 	}
@@ -79,7 +83,7 @@ func (GH) Commit(repo, sha string) (CommitInfo, error) {
 		return info, err
 	}
 	for _, st := range status.Statuses {
-		if st.Context != Context {
+		if st.Context != Context && st.Context != HeavyContext {
 			info.Checks = append(info.Checks, Check{Name: st.Context, State: st.State, URL: st.URL})
 		}
 	}
@@ -115,6 +119,48 @@ func (GH) Dispatch(repo, workflow, ref string) error {
 	defer cancel()
 	out, err := exec.CommandContext(ctx, "gh", "workflow", "run", workflow, "-R", repo, "--ref", ref).CombinedOutput()
 	if err != nil {
+		return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+// Mode reads the repo's CI_MODE variable. A repo without one answers 404, which is github mode.
+func (GH) Mode(repo string) (string, error) {
+	var v struct {
+		Value string `json:"value"`
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "gh", "api", "repos/"+repo+"/actions/variables/CI_MODE").Output()
+	if err != nil {
+		if strings.Contains(string(out), "Not Found") {
+			return "", nil
+		}
+		return "", fmt.Errorf("reading %s's CI_MODE: %w", repo, err)
+	}
+	if err := json.Unmarshal(out, &v); err != nil {
+		return "", err
+	}
+	return v.Value, nil
+}
+
+// UploadSARIF gzips and base64-encodes a SARIF file, as code scanning wants it, and posts it with
+// gh, whose token needs the repo or security_events scope.
+func (GH) UploadSARIF(repo, sha, ref, path string) error {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	var gz bytes.Buffer
+	zw := gzip.NewWriter(&gz)
+	zw.Write(raw)
+	zw.Close()
+	body, _ := json.Marshal(map[string]string{"commit_sha": sha, "ref": ref, "sarif": base64.StdEncoding.EncodeToString(gz.Bytes())})
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "gh", "api", "-X", "POST", "repos/"+repo+"/code-scanning/sarifs", "--input", "-")
+	cmd.Stdin = bytes.NewReader(body)
+	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(out)))
 	}
 	return nil

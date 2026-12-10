@@ -18,6 +18,21 @@ type fakeGH struct {
 	statuses   []string          // "<sha12> <state> <description>"
 	heads      map[string]string // branch -> its commit on GitHub
 	dispatched []string          // "<workflow> <ref>"
+	modes      map[string]string // repo -> CI_MODE
+	sarifs     []string          // "<sha12> <ref> <file>"
+}
+
+func (f *fakeGH) UploadSARIF(_, sha, ref, path string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.sarifs = append(f.sarifs, short(sha)+" "+ref+" "+filepath.Base(path))
+	return nil
+}
+
+func (f *fakeGH) Mode(repo string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.modes[repo], nil
 }
 
 func (f *fakeGH) BranchHead(_, branch string) (string, error) {
@@ -42,9 +57,12 @@ func (f *fakeGH) HasCommit(_, sha string) bool {
 	return !f.missing[sha]
 }
 
-func (f *fakeGH) Status(_, sha, state, desc string) error {
+func (f *fakeGH) Status(_, sha, context, state, desc string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if context != Context {
+		state = context + " " + state
+	}
 	f.statuses = append(f.statuses, short(sha)+" "+state+" "+desc)
 	return nil
 }
@@ -97,7 +115,7 @@ func newFixture(t *testing.T) *fixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := &fixture{t: t, root: filepath.Join(base, "root"), record: filepath.Join(base, "record"), gh: &fakeGH{missing: map[string]bool{}, heads: map[string]string{}}}
+	f := &fixture{t: t, root: filepath.Join(base, "root"), record: filepath.Join(base, "record"), gh: &fakeGH{missing: map[string]bool{}, heads: map[string]string{}, modes: map[string]string{}}}
 	origin := filepath.Join(base, "origin.git")
 	run(t, base, "git", "init", "-q", "--bare", "-b", "main", origin)
 	f.clone = filepath.Join(base, "clone")
