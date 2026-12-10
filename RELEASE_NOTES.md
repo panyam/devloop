@@ -1,5 +1,18 @@
 # Devloop Release Notes
 
+## [v0.8.0] - 2026-12-10
+
+This release adds devci's /tree page: dagbump's graph of every repo, with each repo's CI.
+
+Added
+- http://localci:7317/tree draws every unit in dagbump's manifest in release waves, with each repo's CI on top. Each unit gets a dot for its newest main run, and its panel lists the main and heavy runs, runs in flight, open PRs, and PRs merged but not released. `failing` and `in flight` filters sit beside dagbump's own, and Fetch runs `git fetch --tags` in every clone. The page refreshes every 5 seconds (PR 97).
+- `devci serve -manifest` and `-tree-every`. `devci install` writes the dagbump manifest it found into the login item, since launchd doesn't see the shell's `DAGBUMP_MANIFEST` (PR 97).
+
+Changed
+- `dagbump list --html`'s page moved into the `dagbump/graphview` package, so devci serves the same page. Its output is unchanged apart from empty hooks (PR 97).
+
+Run `devci install` after updating to restart the daemon with /tree.
+
 ## [v0.7.0] - 2026-12-10
 
 This release adds devci, the local-ci daemon, which moved here from panyam/ci-actions with its history.
