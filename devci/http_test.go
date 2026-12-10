@@ -72,6 +72,12 @@ func TestHTTP(t *testing.T) {
 	if _, page := get("/", ""); !strings.Contains(page, "panyam/fake") || !strings.Contains(page, short(sha)) {
 		t.Errorf("dashboard lacks the run: %s", page)
 	}
+	_, runList := get("/", "")
+	for _, want := range []string{`<input id="filter"`, `<th data-col="queued" data-num>Queued</th>`, `<span class="pill passed">passed</span>`, `data-sort="5"`, "s ago</td>"} {
+		if !strings.Contains(runList, want) {
+			t.Errorf("the run list lacks %q", want)
+		}
+	}
 	if _, page := get(fmt.Sprintf("/runs/%d", j.ID), ""); !strings.Contains(page, `class="passed"`) {
 		t.Errorf("run page lacks its state: %s", page)
 	}

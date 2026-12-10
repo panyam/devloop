@@ -66,7 +66,7 @@ func TestTagNextAfterAPass(t *testing.T) {
 		return string(b)
 	}
 	list := get("/")
-	for _, want := range []string{"Watching <a href=", `>panyam/fake</a> <code>main</code> at <code>` + short(head), `<span class="kind">main</span>`, "→ <code>v1.0.1</code>", `class="skipped">skipped`} {
+	for _, want := range []string{"Watching <a href=", `>panyam/fake</a> <code>main</code> at <code>` + short(head), `<span class="kind">main</span>`, "→ <code>v1.0.1</code>", `class="pill skipped">skipped`} {
 		if !strings.Contains(list, want) {
 			t.Errorf("list lacks %q", want)
 		}
