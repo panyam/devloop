@@ -75,6 +75,10 @@ type GitHub interface {
 	Status(repo, sha, state, description string) error
 	// Commit returns the PRs that contain sha and GitHub's other checks on it.
 	Commit(repo, sha string) (CommitInfo, error)
+	// BranchHead returns the branch's commit on GitHub.
+	BranchHead(repo, branch string) (string, error)
+	// Dispatch starts a workflow_dispatch run of the workflow file on ref.
+	Dispatch(repo, workflow, ref string) error
 }
 
 // Options configure a Queue. Zero values take the defaults.
