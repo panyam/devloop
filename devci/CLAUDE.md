@@ -10,6 +10,8 @@ endpoint or behaviour change. Issue numbers before the move (#39 to #56) are ci-
   The App's REST calls go to `App.API`, which tests point at `httptest`.
 - Job kinds: push (the hook's runner, allowlisted), main (the watcher's, runs the commit's
   `scripts/local-ci`) and heavy (`make ci-heavy`, own lane, posts `ci/local-heavy`).
+- A test that calls `f.queue` registers its context's cancel after it. Cleanups run last
+  first, and the queue's `Wait` hangs until the cancel runs.
 - Tests build throwaway repos with a fake `local-ci.sh`. `TestHookToRun` pushes through the real
   hook in `testdata/hook`, copied from ci-actions. `make refresh-devci-hook` copies it again.
 - `launchd.go` installs the login item. `Agent.Launchctl` is injectable, and `launchd_test.go`
@@ -24,4 +26,6 @@ endpoint or behaviour change. Issue numbers before the move (#39 to #56) are ci-
 - A template helper that gets the wrong type stops the page part way. The handlers log the error,
   so check `daemon.log` when a page ends early.
 - The live daemon's state is `~/.cache/local-ci/serve`. Don't point a scratch daemon at it: copy
-  `state.json` into a temp `-root` and give it a `GitHub` that doesn't write.
+  `state.json`, `logs/` and `artifacts/` into a temp `-root`, rewrite each job's absolute `log`
+  and `artifacts` paths to the copy, and give it a `GitHub` that doesn't write. Otherwise its
+  `Keep` pruning deletes the live daemon's files.

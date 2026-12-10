@@ -37,8 +37,9 @@
   own notes for working on it are in `dagbump/CLAUDE.md`.
 - `make install-forgemirror` installs forgemirror, which mirrors GitHub repos to GitLab and
   Codeberg. Its notes are in `forgemirror/CLAUDE.md`.
-- `make install-devci` installs devci, the local-ci daemon, and `devci install` restarts it. Its
-  notes are in `devci/CLAUDE.md`.
+- `make install-devci` installs devci, the local-ci daemon, and `devci install` restarts it. Run
+  both: `devci install` copies `~/go/bin/devci`, so alone it restarts the old binary. Its notes
+  are in `devci/CLAUDE.md`.
 - A PR's screenshots go on an orphan `pr-assets/<N>` branch under `pr-<N>/`, never merged (PR 97).
 - `make install` rewrites the tracked `.LAST_BUILT_AT`, and dagbump refuses to release with
   uncommitted changes. Restore the file with `git checkout .LAST_BUILT_AT` before releasing.
