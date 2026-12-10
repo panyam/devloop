@@ -29,10 +29,12 @@ import (
 //	GET  /runs/{id}/files every file in the run's artifacts folder as JSON
 //	GET  /runs/{id}/files/{path...}  one of those files
 //	GET  /setup/github-app the page that creates a GitHub App for check runs (see appSetup)
+//	GET  /pipeline        where each PR is, light CI to release, per watched repo (see Pipeline)
 //	GET  /runs/{id}/release the PRs and direct commits a release commit ships (see Release)
 //	GET  /runs/{id}/heavy the release workflows at the run's commit (see Heavy)
 //	POST /runs/{id}/heavy {"workflows": [...]} dispatches those on the run's branch
 //	POST /runs/{id}/heavy-local runs make ci-heavy here on the run's commit (see RunHeavyHere)
+//	POST /runs/{id}/rerun queues a fresh run of a finished run (see Rerun)
 //
 // It answers only requests addressed to a loopback name (see allowedHosts), so a web page can't
 // reach it by pointing its own domain at 127.0.0.1. /enqueue also requires a JSON Content-Type,
@@ -40,6 +42,7 @@ import (
 func Handler(q *Queue) http.Handler {
 	mux := http.NewServeMux()
 	setup := &appSetup{q: q}
+	mux.HandleFunc("GET /pipeline", pipelineHandler(q))
 	mux.HandleFunc("GET /setup/github-app", setup.page)
 	mux.HandleFunc("GET /setup/github-app/callback", setup.callback)
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "ok\n") })
@@ -143,6 +146,23 @@ func Handler(q *Queue) http.Handler {
 			return
 		}
 		json.NewEncoder(w).Encode(map[string]any{"started": started})
+	})
+	mux.HandleFunc("POST /runs/{id}/rerun", func(w http.ResponseWriter, r *http.Request) {
+		if !jsonBody(w, r) {
+			return
+		}
+		j, ok := jobFor(q, w, r)
+		if !ok {
+			return
+		}
+		n, err := q.Rerun(j.ID)
+		w.Header().Set("Content-Type", "application/json")
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+			return
+		}
+		json.NewEncoder(w).Encode(map[string]any{"id": n.ID, "state": n.State})
 	})
 	mux.HandleFunc("POST /runs/{id}/heavy-local", func(w http.ResponseWriter, r *http.Request) {
 		if !jsonBody(w, r) {
@@ -257,12 +277,13 @@ type runView struct {
 	// Shown are GitHub's checks minus skipped ones. In local mode every test job skips.
 	Shown   []Check
 	Skipped int
-	Release *Release // set when a tag points at the commit
-	Heavy   []Job    // heavy runs of the same commit, newest first
+	Release *Release    // set when a tag points at the commit
+	Heavy   []Job       // heavy runs of the same commit, newest first
+	Pipe    *PRPipeline // the PR whose head or merge commit this run is, if any
 }
 
 func newRunView(q *Queue, j Job) *runView {
-	v := &runView{Job: j, Steps: Steps(j), Files: files(j), Release: q.Release(j)}
+	v := &runView{Job: j, Steps: Steps(j), Files: files(j), Release: q.Release(j), Pipe: q.PipelineFor(j.Repo, j.SHA)}
 	for _, o := range q.Jobs() {
 		if o.Kind == KindHeavy && o.Repo == j.Repo && o.SHA == j.SHA && o.ID != j.ID {
 			v.Heavy = append(v.Heavy, o)
@@ -361,6 +382,59 @@ var funcs = template.FuncMap{
 		}
 		return time.Since(t).Truncate(time.Second).String() + " ago"
 	},
+	"unix": func(t time.Time) int64 { return t.Unix() },
+	// since is a compact age for tables: 45s ago, 12m ago, 10h ago, 3d ago.
+	"since": func(t time.Time) string {
+		if t.IsZero() {
+			return ""
+		}
+		d := time.Since(t)
+		switch {
+		case d < time.Minute:
+			return fmt.Sprintf("%ds ago", int(d.Seconds()))
+		case d < time.Hour:
+			return fmt.Sprintf("%dm ago", int(d.Minutes()))
+		case d < 48*time.Hour:
+			return fmt.Sprintf("%dh ago", int(d.Hours()))
+		default:
+			return fmt.Sprintf("%dd ago", int(d.Hours()/24))
+		}
+	},
+	// rootTags and moduleTags split v0.8.25 from storage/v0.8.25 and the like, so a release's
+	// row shows its version and a count of the rest.
+	"rootTags": func(tags []string) []string {
+		var out []string
+		for _, t := range tags {
+			if !strings.Contains(t, "/") {
+				out = append(out, t)
+			}
+		}
+		return out
+	},
+	"moduleTags": func(tags []string) []string {
+		var out []string
+		for _, t := range tags {
+			if strings.Contains(t, "/") {
+				out = append(out, t)
+			}
+		}
+		return out
+	},
+	"join": strings.Join,
+	"tookSecs": func(j Job) int64 {
+		switch {
+		case j.Started.IsZero():
+			return 0
+		case j.Finished.IsZero():
+			return int64(time.Since(j.Started).Seconds())
+		default:
+			return int64(j.Finished.Sub(j.Started).Seconds())
+		}
+	},
+	// rank orders states for sorting by urgency: failures, then work in progress, then the rest.
+	"rank": func(state string) int {
+		return map[string]int{Failed: 0, Errored: 1, Running: 2, Queued: 3, Waiting: 4, Passed: 5, Skipped: 6, Superseded: 7}[state]
+	},
 	"took": func(j Job) string {
 		switch {
 		case j.Started.IsZero():
@@ -384,35 +458,95 @@ pre.tail{max-height:20em}summary{cursor:pointer;color:#555}
 .passed{color:#176f2c}.failed,.error{color:#b42318}.running,.queued,.waiting{color:#8a6100}.superseded{color:#777}
 </style>`
 
-var listPage = template.Must(template.New("list").Funcs(funcs).Parse(`<!DOCTYPE html>
-<html><head><title>local-ci serve</title><meta http-equiv="refresh" content="3">` + style + `</head><body>
+var listPage = template.Must(template.New("list").Funcs(funcs).Parse(`{{define "tags"}}{{range rootTags .}}<code>{{.}}</code> {{end}}{{with moduleTags .}}<span class="more" title="{{join . ", "}}">+{{len .}} module tags</span>{{end}}{{end}}<!DOCTYPE html>
+<html><head><title>local-ci serve</title>` + style + listStyle + `</head><body>
 <h1>local-ci serve{{if .Repo}}: {{.Repo}}{{end}}</h1>
-{{if .Repo}}<p><a href="/">All repos</a></p>{{end}}
-{{if .Watched}}<p class="watched">Watching {{range $i, $w := .Watched}}{{if $i}}, {{end}}<a href="/?repo={{$w.Repo}}">{{$w.Repo}}</a> <code>{{$w.Branch}}</code> at <code>{{short $w.Head}}</code>{{end}}. Checked {{ago .ScannedAt}}.</p>
-{{else}}<p class="watched">Watching no repos yet. A repo is watched once it has a run here and its CI_MODE is local.</p>{{end}}
-<table><tr><th>#</th><th>Repo</th><th>Branch</th><th>Commit</th><th>PR</th><th>Tags</th><th>State</th><th>Steps</th><th>Queued</th><th>Took</th></tr>
-{{range .Jobs}}<tr><td><a href="/runs/{{.ID}}">{{.ID}}</a></td><td><a href="/?repo={{.Repo}}">{{.Repo}}</a></td><td>{{.Branch}}{{if eq .Kind "main"}} <span class="kind">main</span>{{end}}</td>
+<p><a href="/pipeline{{if .Repo}}?repo={{.Repo}}{{end}}">Pipeline</a>: where each PR is, from light CI to release.{{if .Repo}} <a href="/">All repos</a>{{end}}</p>
+<div id="watched">{{if .Watched}}<p class="watched">Watching {{range $i, $w := .Watched}}{{if $i}}, {{end}}<a href="/?repo={{$w.Repo}}">{{$w.Repo}}</a> <code>{{$w.Branch}}</code> at <code>{{short $w.Head}}</code>{{end}}. Checked {{ago .ScannedAt}}.</p>
+{{else}}<p class="watched">Watching no repos yet. A repo is watched once it has a run here and its CI_MODE is local.</p>{{end}}</div>
+<p><input id="filter" type="search" placeholder="Filter runs: repo, branch, commit, PR, tag, state…" autocomplete="off"> <span id="count"></span></p>
+<table id="runs"><thead><tr><th data-col="id" data-num>#</th><th data-col="repo">Repo</th><th data-col="branch">Branch</th><th data-col="commit">Commit</th><th data-col="pr">PR</th><th data-col="tags">Tags</th><th data-col="state" data-num>State</th><th data-col="steps" data-num>Steps</th><th data-col="queued" data-num>Queued</th><th data-col="took" data-num>Took</th></tr></thead>
+<tbody>{{range .Jobs}}<tr><td data-sort="{{.ID}}"><a href="/runs/{{.ID}}">{{.ID}}</a></td><td><a href="/?repo={{.Repo}}">{{.Repo}}</a></td><td>{{.Branch}}{{if eq .Kind "main"}} <span class="kind">main</span>{{end}}{{if eq .Kind "heavy"}} <span class="kind">heavy</span>{{end}}</td>
 <td><a href="https://github.com/{{.Repo}}/commit/{{.SHA}}"><code>{{short .SHA}}</code></a></td>
-<td>{{range .PRs}}<a href="{{.URL}}" title="{{.Title}}">#{{.Number}}</a> <span class="pr-{{.State}}">{{.State}}</span> {{end}}</td>
-<td>{{range .Tags}}<code>{{.}}</code> {{end}}{{with .Tagged}}{{range .Tags}}→ <code>{{.}}</code> {{end}}{{end}}</td>
-<td class="{{.State}}">{{.State}}</td>
-<td>{{if or .StepsPassed .StepsFailed}}<span class="passed">{{.StepsPassed}} passed</span>{{if .StepsFailed}}, <span class="failed">{{.StepsFailed}} failed</span>{{end}}{{end}}</td>
-<td>{{ago .Enqueued}}</td><td>{{took .}}</td></tr>
-{{else}}<tr><td colspan="10">No runs yet.</td></tr>{{end}}
-</table></body></html>`))
+<td data-sort="{{range .PRs}}{{.Number}}{{end}}">{{range .PRs}}<a href="{{.URL}}" title="{{.Title}}">#{{.Number}}</a> <span class="pr-{{.State}}">{{.State}}</span> {{end}}</td>
+<td>{{template "tags" .Tags}}{{with .Tagged}}{{if .Tags}}→ {{template "tags" .Tags}}{{end}}{{end}}</td>
+<td data-sort="{{rank .State}}"><span class="pill {{.State}}">{{.State}}</span></td>
+<td data-sort="{{.StepsFailed}}.{{.StepsPassed}}">{{if or .StepsPassed .StepsFailed}}<span class="passed">{{.StepsPassed}} passed</span>{{if .StepsFailed}}, <span class="failed">{{.StepsFailed}} failed</span>{{end}}{{end}}</td>
+<td data-sort="{{unix .Enqueued}}" title="{{.Enqueued.Format "2006-01-02 15:04:05"}}">{{since .Enqueued}}</td><td data-sort="{{tookSecs .}}">{{took .}}</td></tr>
+{{else}}<tr><td colspan="10">No runs yet.</td></tr>{{end}}</tbody>
+</table>
+<script>
+// Sort by a column (click its header, again to flip), filter as you type, and refresh the rows
+// every 3s without losing either: both live in the URL's hash.
+const table = document.getElementById("runs"), filter = document.getElementById("filter"), count = document.getElementById("count");
+const heads = [...table.tHead.rows[0].cells];
+let sortCol = "id", desc = true;
+const hash = new URLSearchParams(location.hash.slice(1));
+if (hash.get("sort")) { sortCol = hash.get("sort"); desc = hash.get("dir") !== "asc"; }
+filter.value = hash.get("q") || "";
+const key = (row, i, num) => {
+  const c = row.cells[i]; if (!c) return "";
+  const v = c.dataset.sort ?? c.textContent.trim().toLowerCase();
+  return num ? parseFloat(v) || 0 : v;
+};
+function apply() {
+  const tbody = table.tBodies[0], rows = [...tbody.rows].filter(r => r.cells.length > 1);
+  const i = heads.findIndex(h => h.dataset.col === sortCol), num = i >= 0 && heads[i].hasAttribute("data-num");
+  if (i >= 0) rows.sort((a, b) => { const x = key(a, i, num), y = key(b, i, num); return (x < y ? -1 : x > y ? 1 : 0) * (desc ? -1 : 1); });
+  const q = filter.value.trim().toLowerCase();
+  let shown = 0;
+  for (const r of rows) { r.hidden = q !== "" && !r.textContent.toLowerCase().includes(q); if (!r.hidden) shown++; tbody.append(r); }
+  count.textContent = q ? shown + " of " + rows.length + " runs" : rows.length + " runs";
+  heads.forEach(h => h.classList.toggle("sorted", h.dataset.col === sortCol));
+  heads.forEach(h => h.dataset.dir = h.dataset.col === sortCol ? (desc ? "desc" : "asc") : "");
+  const p = new URLSearchParams({sort: sortCol, dir: desc ? "desc" : "asc"}); if (q) p.set("q", filter.value.trim());
+  history.replaceState(null, "", "#" + p);
+}
+heads.forEach(h => h.onclick = () => { desc = h.dataset.col === sortCol ? !desc : h.hasAttribute("data-num"); sortCol = h.dataset.col; apply(); });
+filter.oninput = apply;
+apply();
+setInterval(async () => {
+  let res;
+  try { res = await fetch(location.pathname + location.search); } catch { return; } // the daemon is restarting
+  if (!res.ok) return;
+  const doc = new DOMParser().parseFromString(await res.text(), "text/html");
+  table.tBodies[0].replaceWith(doc.getElementById("runs").tBodies[0]);
+  document.getElementById("watched").replaceWith(doc.getElementById("watched"));
+  apply();
+}, 3000);
+</script></body></html>`))
 
-var runPage = template.Must(template.New("run").Funcs(funcs).Parse(`<!DOCTYPE html>
-<html><head><title>#{{.ID}} {{.Repo}} {{short .SHA}}</title>` + style + `</head><body>
+const listStyle = `<style>
+#filter{width:28rem;max-width:100%;padding:.35rem .6rem;border:1px solid #ccc;border-radius:6px;font:inherit}
+#count{color:#777;margin-left:.5rem}
+table#runs{width:100%;border-collapse:separate;border-spacing:0;border:1px solid #e3e3e3;border-radius:8px;overflow:hidden}
+#runs th{position:sticky;top:0;background:#f7f7f8;border-bottom:1px solid #e3e3e3;cursor:pointer;user-select:none;white-space:nowrap}
+#runs th:hover{background:#efeff1}
+#runs th.sorted{color:#111}#runs th[data-dir=desc]::after{content:" ▼";font-size:9px}#runs th[data-dir=asc]::after{content:" ▲";font-size:9px}
+#runs td{border-bottom:1px solid #f0f0f0;vertical-align:top}
+#runs td:nth-child(7),#runs td:nth-child(8),#runs td:nth-child(9),#runs td:nth-child(10){white-space:nowrap}
+.more{color:#777;font-size:12px;cursor:help;border-bottom:1px dotted #aaa;white-space:nowrap}
+#runs tbody tr:nth-child(even){background:#fcfcfd}#runs tbody tr:hover{background:#f3f7ff}
+#runs tbody tr:last-child td{border-bottom:none}
+.pill{display:inline-block;padding:.05rem .5rem;border-radius:999px;font-size:12px;font-weight:600;background:#eee}
+.pill.passed{background:#e3f4e8}.pill.failed,.pill.error{background:#fde8e6}.pill.running,.pill.queued,.pill.waiting{background:#fff3d6}
+.pill.skipped,.pill.superseded{background:#f0f0f0}
+</style>`
+
+var runPage = template.Must(template.New("run").Funcs(funcs).Funcs(template.FuncMap{"mark": stageMark}).Parse(stripTmpl + `<!DOCTYPE html>
+<html><head><title>#{{.ID}} {{.Repo}} {{short .SHA}}</title>` + style + pipelineStyle + `</head><body>
 <p><a href="/">All runs</a></p>
 <h1>#{{.ID}} {{.Repo}} <code>{{short .SHA}}</code></h1>
 <p>Branch <code>{{.Branch}}</code>, <span id="state" class="{{.State}}">{{.State}}</span>
-{{if .SupersededBy}}by <code>{{short .SupersededBy}}</code>{{end}} {{if .Err}}: {{.Err}}{{end}}</p>
+{{if .SupersededBy}}by <code>{{short .SupersededBy}}</code>{{end}} {{if .Err}}: {{.Err}}{{end}}
+{{if .Done}} <button id="rerun">Re-run</button> <span id="rerun-result"></span>{{end}}</p>
 {{if eq .Kind "main"}}<p>The daemon started this run: it's a new head of <code>{{.Branch}}</code>.</p>{{end}}
 {{if eq .Kind "heavy"}}<p>A heavy run: <code>make ci-heavy</code> on this commit, posting <code>ci/local-heavy</code>.</p>
 {{if .SARIF}}<p>Uploaded to code scanning: {{range .SARIF}}<code>{{.}}</code> {{end}}(<a href="https://github.com/{{.Repo}}/security/code-scanning">alerts</a>)</p>{{end}}
 {{if .SARIFErr}}<p class="failed">Code scanning upload failed: {{.SARIFErr}}</p>{{end}}{{end}}
 {{if .CheckErr}}<p class="failed">Check run: {{.CheckErr}}</p>{{end}}
 {{range .PRs}}<p>PR <a href="{{.URL}}">#{{.Number}} {{.Title}}</a>, <span class="pr-{{.State}}">{{.State}}</span></p>{{end}}
+{{with .Pipe}}<p>Pipeline of <a href="{{.PR.URL}}">#{{.PR.Number}}</a> (<a href="/pipeline?repo={{$.Repo}}">all</a>):</p>{{template "strip" .}}{{end}}
 {{with .Tagged}}<p>make tag-next: {{if .Tags}}tagged {{range .Tags}}<a href="https://github.com/{{$.Repo}}/releases/tag/{{.}}"><code>{{.}}</code></a> {{end}}on <a href="https://github.com/{{$.Repo}}/commit/{{.Commit}}"><code>{{short .Commit}}</code></a>{{end}}{{if .Note}} {{.Note}}{{end}}{{if .Log}} (<a href="/runs/{{$.ID}}/files/tag-next.log">log</a>){{end}}</p>{{end}}
 {{if .Tags}}<p>Tags {{range .Tags}}<a href="https://github.com/{{$.Repo}}/releases/tag/{{.}}"><code>{{.}}</code></a> {{end}}</p>{{end}}
 {{with .Release}}<h2>Release {{.Tag}}</h2>
@@ -450,9 +584,19 @@ A release's <code>local-heavy-gate</code> job skips GitHub's heavy jobs when tha
 <script>
 const log = document.getElementById("log"), state = document.getElementById("state");
 const es = new EventSource("/runs/{{.ID}}/log");
-es.onmessage = e => { log.textContent += e.data + "\n"; log.scrollTop = log.scrollHeight; };
+// Lines arrive one event each, and are appended as one text node per frame: adding them to
+// textContent one by one re-copies the whole log each time, which stalls on a long log.
+let lines = [], queued = false;
+const flush = () => {
+  queued = false;
+  if (!lines.length) return;
+  log.append(document.createTextNode(lines.join("\n") + "\n"));
+  lines = [];
+  log.scrollTop = log.scrollHeight;
+};
+es.onmessage = e => { lines.push(e.data); if (!queued) { queued = true; requestAnimationFrame(flush); } };
 // A running page reloads when the run finishes, so the steps and artifacts show in full.
-es.addEventListener("done", e => { es.close(); if (state.textContent !== e.data) location.reload(); });
+es.addEventListener("done", e => { es.close(); flush(); if (state.textContent !== e.data) location.reload(); });
 // Heavy checks: the release workflows, dispatched on the run's branch without a release.
 const heavy = document.getElementById("heavy");
 const h = s => String(s).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"})[c]);
@@ -473,6 +617,13 @@ fetch("/runs/{{.ID}}/heavy").then(async r => {
     out.textContent = (body.started && body.started.length ? "Started " + body.started.join(", ") + ". " : "") + (body.error || "Reload in a minute for their results.");
   };
 });
+const rr = document.getElementById("rerun");
+if (rr) rr.onclick = async () => {
+  const res = await fetch("/runs/{{.ID}}/rerun", {method: "POST", headers: {"Content-Type": "application/json"}, body: "{}"});
+  const body = await res.json();
+  if (body.id) location.href = "/runs/" + body.id;
+  else document.getElementById("rerun-result").textContent = body.error;
+};
 const hl = document.getElementById("heavy-local");
 if (hl) hl.onclick = async () => {
   const out = document.getElementById("heavy-local-result");

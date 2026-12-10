@@ -79,7 +79,8 @@ func (q *Queue) Heavy(j Job) (Heavy, error) {
 	if j.Branch == "" {
 		return h, errors.New("the run has no branch to dispatch on")
 	}
-	out, err := git(j.Dir, "ls-tree", "--name-only", j.SHA, ".github/workflows/")
+	dir := q.cloneFor(j.Repo, j.Dir)
+	out, err := git(dir, "ls-tree", "--name-only", j.SHA, ".github/workflows/")
 	if err != nil {
 		return h, fmt.Errorf("listing workflows at %s: %s", short(j.SHA), strings.TrimSpace(out))
 	}
@@ -87,7 +88,7 @@ func (q *Queue) Heavy(j Job) (Heavy, error) {
 		if ext := path.Ext(p); ext != ".yml" && ext != ".yaml" {
 			continue
 		}
-		body, err := git(j.Dir, "show", j.SHA+":"+p)
+		body, err := git(dir, "show", j.SHA+":"+p)
 		if err != nil {
 			continue
 		}

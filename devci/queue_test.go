@@ -20,12 +20,53 @@ type fakeGH struct {
 	dispatched []string          // "<workflow> <ref>"
 	modes      map[string]string // repo -> CI_MODE
 	sarifs     []string          // "<sha12> <ref> <file>"
+	prs        []PRInfo
+	releases   []ReleaseInfo
+	comments   map[int]string // PR -> its pipeline comment
+	created    int
+	edited     int
 }
 
 func (f *fakeGH) UploadSARIF(_, sha, ref, path string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.sarifs = append(f.sarifs, short(sha)+" "+ref+" "+filepath.Base(path))
+	return nil
+}
+
+func (f *fakeGH) PRs(repo string) ([]PRInfo, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]PRInfo(nil), f.prs...), nil
+}
+
+func (f *fakeGH) Releases(repo string) ([]ReleaseInfo, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]ReleaseInfo(nil), f.releases...), nil
+}
+
+func (f *fakeGH) FindComment(_ string, pr int, marker string) (int64, string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if c, ok := f.comments[pr]; ok && strings.HasPrefix(c, marker) {
+		return int64(pr), c, nil
+	}
+	return 0, "", nil
+}
+
+func (f *fakeGH) PutComment(_ string, pr int, id int64, body string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.comments == nil {
+		f.comments = map[int]string{}
+	}
+	if id == 0 {
+		f.created++
+	} else {
+		f.edited++
+	}
+	f.comments[pr] = body
 	return nil
 }
 
@@ -126,7 +167,7 @@ func newFixture(t *testing.T) *fixture {
 	run(t, f.clone, "git", "push", "-q", "origin", "main")
 	run(t, f.clone, "git", "remote", "set-head", "origin", "main")
 	f.runner = filepath.Join(base, "local-ci.sh")
-	script := fmt.Sprintf("#!/bin/sh\necho \"fake local-ci $*\"\necho \"ci: build pass, 1s\"\necho built >\"$LOCAL_CI_ARTIFACTS/build.log\"\necho \"$PWD $* $(git rev-parse HEAD)\" >>%s\n[ -f sleep ] && sleep \"$(cat sleep)\"\nexit \"$(cat code)\"\n", f.record)
+	script := fmt.Sprintf("#!/bin/sh\necho \"fake local-ci $*\"\necho \"local-ci: report at https://github.com/panyam/fake/blob/ci-reports/$2.md\"\necho \"ci: build pass, 1s\"\necho built >\"$LOCAL_CI_ARTIFACTS/build.log\"\necho \"$PWD $* $(git rev-parse HEAD)\" >>%s\n[ -f sleep ] && sleep \"$(cat sleep)\"\nexit \"$(cat code)\"\n", f.record)
 	if err := os.WriteFile(f.runner, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}

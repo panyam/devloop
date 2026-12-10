@@ -113,6 +113,36 @@ type GitHub interface {
 	Mode(repo string) (string, error)
 	// UploadSARIF sends a SARIF file to code scanning for sha on ref.
 	UploadSARIF(repo, sha, ref, path string) error
+	// PRs returns the repo's most recently updated pull requests, newest first.
+	PRs(repo string) ([]PRInfo, error)
+	// Releases returns the repo's newest GitHub Releases, newest first.
+	Releases(repo string) ([]ReleaseInfo, error)
+	// FindComment returns the ID and body of the PR's comment that starts with marker, or 0.
+	FindComment(repo string, pr int, marker string) (int64, string, error)
+	// PutComment edits comment id on the PR, or creates one when id is 0.
+	PutComment(repo string, pr int, id int64, body string) error
+}
+
+// PRInfo is a pull request as the pipeline sees it.
+type PRInfo struct {
+	Number int    `json:"number"`
+	Title  string `json:"title"`
+	State  string `json:"state"` // open, closed or merged
+	URL    string `json:"url"`
+	Head   string `json:"head"`   // the head commit
+	Branch string `json:"branch"` // the head branch
+	Merge  string `json:"merge"`  // the merge commit, once merged
+	Auto   bool   `json:"auto"`   // auto-merge is on
+	// MergedAt is when it merged, zero while open.
+	MergedAt time.Time `json:"merged_at,omitzero"`
+}
+
+// ReleaseInfo is a GitHub Release. Drafts aren't published, so they don't count as released.
+type ReleaseInfo struct {
+	Tag        string `json:"tag"`
+	Draft      bool   `json:"draft"`
+	Prerelease bool   `json:"prerelease"`
+	URL        string `json:"url"`
 }
 
 // Options configure a Queue. Zero values take the defaults.
@@ -140,18 +170,20 @@ type Options struct {
 
 // Queue holds the jobs and runs them.
 type Queue struct {
-	opts   Options
-	gh     GitHub
-	ready  chan *Job
-	heavy  chan *Job // heavy jobs, one at a time, so light runs never wait behind them
-	mu     sync.Mutex
-	jobs   []*Job
-	nextID int
-	cancel map[int]context.CancelFunc // running and waiting jobs
-	wg     sync.WaitGroup
-	base   context.Context // Start's, which jobs enqueued over HTTP run under
-	watch  watchState
-	app    *App
+	opts     Options
+	gh       GitHub
+	ready    chan *Job
+	heavy    chan *Job // heavy jobs, one at a time, so light runs never wait behind them
+	mu       sync.Mutex
+	jobs     []*Job
+	nextID   int
+	cancel   map[int]context.CancelFunc // running and waiting jobs
+	wg       sync.WaitGroup
+	base     context.Context // Start's, which jobs enqueued over HTTP run under
+	watch    watchState
+	app      *App
+	pipes    pipelineCache
+	comments commentState
 }
 
 // App returns the GitHub App runs post check runs as, or nil.
@@ -448,12 +480,18 @@ func (q *Queue) execute(ctx context.Context, j *Job) (state, msg string) {
 
 	wt := filepath.Join(q.opts.Root, "wt", strings.ReplaceAll(j.Repo, "/", "_"), fmt.Sprintf("%d-%s", j.ID, short(j.SHA)))
 	_ = os.RemoveAll(wt)
-	if out, err := git(j.Dir, "worktree", "add", "-q", "--detach", wt, j.SHA); err != nil {
+	// A run queued before a restart may name a worktree that's gone since.
+	clone := q.cloneFor(j.Repo, j.Dir)
+	if clone == "" {
+		fmt.Fprintf(logf, "local-ci serve: %s has no clone here any more\n", j.Repo)
+		return Errored, j.Repo + " has no clone here any more"
+	}
+	if out, err := git(clone, "worktree", "add", "-q", "--detach", wt, j.SHA); err != nil {
 		fmt.Fprintf(logf, "local-ci serve: couldn't add a worktree at %s: %s\n", j.SHA, out)
 		return Errored, "couldn't check out " + short(j.SHA) + ": " + strings.TrimSpace(out)
 	}
 	defer func() {
-		if out, err := git(j.Dir, "worktree", "remove", "--force", wt); err != nil {
+		if out, err := git(clone, "worktree", "remove", "--force", wt); err != nil {
 			fmt.Fprintf(logf, "local-ci serve: couldn't remove the worktree: %s\n", out)
 		}
 	}()

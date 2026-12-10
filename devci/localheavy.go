@@ -24,7 +24,11 @@ func (q *Queue) RunHeavyHere(id int) (Job, error) {
 			return o, nil
 		}
 	}
-	h := q.add(Request{Dir: j.Dir, Repo: j.Repo, SHA: j.SHA, Branch: j.Branch, Kind: KindHeavy})
+	dir := q.cloneFor(j.Repo, j.Dir)
+	if dir == "" {
+		return Job{}, fmt.Errorf("%s has no clone here any more", j.Repo)
+	}
+	h := q.add(Request{Dir: dir, Repo: j.Repo, SHA: j.SHA, Branch: j.Branch, Kind: KindHeavy})
 	got, _ := q.Job(h.ID)
 	return got, nil
 }
