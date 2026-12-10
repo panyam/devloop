@@ -94,16 +94,18 @@ func (q *Queue) LastScan() ([]Watched, time.Time) {
 	return append([]Watched(nil), q.watch.last...), q.watch.at
 }
 
-// candidates lists each repo with a job here, from its newest job, with its default branch.
+// candidates lists each repo with a job here, with a clone and its default branch. It takes the
+// newest job whose folder still reads as a clone: a push from a worktree that's since been
+// removed leaves a job pointing at nothing.
 func (q *Queue) candidates() []Watched {
-	seen := map[string]bool{}
+	found := map[string]bool{}
 	var out []Watched
 	for _, j := range q.Jobs() {
-		if seen[j.Repo] {
+		if found[j.Repo] {
 			continue
 		}
-		seen[j.Repo] = true
 		if b := defaultBranch(j.Dir); b != "" {
+			found[j.Repo] = true
 			out = append(out, Watched{Repo: j.Repo, Dir: j.Dir, Branch: b})
 		}
 	}

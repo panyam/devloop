@@ -135,3 +135,29 @@ func TestWatchSkipsAVersionCommit(t *testing.T) {
 		t.Errorf("no green ci/local for the version commit: %s", f.gh.posted())
 	}
 }
+
+func TestWatchSkipsAGoneWorktree(t *testing.T) {
+	f := newFixture(t)
+	t.Setenv("PINNED_LOG", t.TempDir()+"/pinned.log")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	q := f.queue(ctx, Options{})
+	known(t, f, q)
+	f.gh.modes["panyam/fake"] = "local"
+
+	// The newest push came from a worktree that's gone now.
+	wt := t.TempDir() + "/wt"
+	sha := f.commit("other", map[string]string{"code": "0"})
+	run(t, f.clone, "git", "worktree", "add", "-q", "--detach", wt, sha)
+	j, err := q.Enqueue(Request{Dir: wt, Repo: "panyam/fake", SHA: sha, Branch: "other", Runner: f.runner})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, q, j.ID, Passed)
+	run(t, f.clone, "git", "worktree", "remove", "--force", wt)
+
+	pushMain(t, f, map[string]string{"code": "0", "scripts/local-ci": pinned})
+	if w := q.Scan(); len(w) != 1 || w[0].Dir != f.clone {
+		t.Errorf("Scan = %+v, want the clone from the older job", w)
+	}
+}
