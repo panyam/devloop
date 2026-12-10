@@ -55,6 +55,11 @@ type Job struct {
 	Artifacts   string `json:"artifacts,omitempty"`
 	StepsPassed int    `json:"steps_passed"`
 	StepsFailed int    `json:"steps_failed"`
+	// PRs, Tags and Checks link the run to GitHub, refreshed at most every linkEvery (see link).
+	PRs    []PR      `json:"prs,omitempty"`
+	Tags   []string  `json:"tags,omitempty"`
+	Checks []Check   `json:"checks,omitempty"`
+	Linked time.Time `json:"linked,omitzero"`
 }
 
 // Done reports whether the job has finished, one way or another.
@@ -68,6 +73,8 @@ type GitHub interface {
 	HasCommit(repo, sha string) bool
 	// Status posts a commit status under Context.
 	Status(repo, sha, state, description string) error
+	// Commit returns the PRs that contain sha and GitHub's other checks on it.
+	Commit(repo, sha string) (CommitInfo, error)
 }
 
 // Options configure a Queue. Zero values take the defaults.
@@ -279,6 +286,7 @@ func (q *Queue) land(ctx context.Context, j *Job) {
 			return
 		}
 		q.post(j, "pending", "queued on "+q.opts.Host)
+		q.link(j)
 		q.ready <- j
 	}()
 }
@@ -315,8 +323,9 @@ func (q *Queue) run(ctx context.Context, j *Job) {
 	defer cancel()
 
 	state, msg := q.execute(jctx, j)
+	stopped := jctx.Err() != nil
 	switch {
-	case jctx.Err() != nil:
+	case stopped:
 		// Superseded, or the daemon is stopping. A stopping daemon leaves the job running in
 		// state.json, so the next start runs it again.
 	case state == Errored && msg != "":
@@ -324,6 +333,10 @@ func (q *Queue) run(ctx context.Context, j *Job) {
 		q.post(j, "error", "local-ci couldn't run on "+q.opts.Host)
 	default:
 		q.finish(j, state, msg)
+	}
+	if !stopped {
+		// A PR opened after the push, or a release's tags, exist by now.
+		q.link(j)
 	}
 }
 

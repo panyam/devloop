@@ -78,8 +78,10 @@ func Handler(q *Queue) http.Handler {
 		if !ok {
 			return
 		}
+		// A release's heavy checks finish minutes after the run, so the page asks GitHub again.
+		j, _ = q.Relink(j.ID)
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		runPage.Execute(w, &runView{Job: j, Steps: Steps(j), Files: files(j)})
+		runPage.Execute(w, newRunView(j))
 	})
 	mux.HandleFunc("GET /runs/{id}/steps", func(w http.ResponseWriter, r *http.Request) {
 		j, ok := jobFor(q, w, r)
@@ -180,6 +182,21 @@ type runView struct {
 	Job
 	Steps []Step
 	Files []File
+	// Shown are GitHub's checks minus skipped ones. In local mode every test job skips.
+	Shown   []Check
+	Skipped int
+}
+
+func newRunView(j Job) *runView {
+	v := &runView{Job: j, Steps: Steps(j), Files: files(j)}
+	for _, c := range j.Checks {
+		if c.State == "skipped" {
+			v.Skipped++
+		} else {
+			v.Shown = append(v.Shown, c)
+		}
+	}
+	return v
 }
 
 func jobFor(q *Queue, w http.ResponseWriter, r *http.Request) (Job, bool) {
@@ -272,6 +289,8 @@ body{font:14px system-ui,sans-serif;margin:2rem;color:#222}
 table{border-collapse:collapse}td,th{padding:.3rem .8rem;text-align:left;border-bottom:1px solid #ddd}
 code,pre{font:12px ui-monospace,monospace}pre{background:#f6f6f6;padding:1rem;overflow:auto;max-height:75vh}
 pre.tail{max-height:20em}summary{cursor:pointer;color:#555}
+.passed,.check-success,.pr-merged{color:#176f2c}.check-failure,.check-cancelled,.check-timed_out,.check-error{color:#b42318}
+.check-queued,.check-in_progress,.check-pending,.pr-open{color:#8a6100}.check-skipped,.check-neutral,.pr-closed{color:#777}
 .passed{color:#176f2c}.failed,.error{color:#b42318}.running,.queued,.waiting{color:#8a6100}.superseded{color:#777}
 </style>`
 
@@ -279,13 +298,15 @@ var listPage = template.Must(template.New("list").Funcs(funcs).Parse(`<!DOCTYPE 
 <html><head><title>local-ci serve</title><meta http-equiv="refresh" content="3">` + style + `</head><body>
 <h1>local-ci serve{{if .Repo}}: {{.Repo}}{{end}}</h1>
 {{if .Repo}}<p><a href="/">All repos</a></p>{{end}}
-<table><tr><th>#</th><th>Repo</th><th>Branch</th><th>Commit</th><th>State</th><th>Steps</th><th>Queued</th><th>Took</th></tr>
+<table><tr><th>#</th><th>Repo</th><th>Branch</th><th>Commit</th><th>PR</th><th>Tags</th><th>State</th><th>Steps</th><th>Queued</th><th>Took</th></tr>
 {{range .Jobs}}<tr><td><a href="/runs/{{.ID}}">{{.ID}}</a></td><td><a href="/?repo={{.Repo}}">{{.Repo}}</a></td><td>{{.Branch}}</td>
 <td><a href="https://github.com/{{.Repo}}/commit/{{.SHA}}"><code>{{short .SHA}}</code></a></td>
+<td>{{range .PRs}}<a href="{{.URL}}" title="{{.Title}}">#{{.Number}}</a> <span class="pr-{{.State}}">{{.State}}</span> {{end}}</td>
+<td>{{range .Tags}}<code>{{.}}</code> {{end}}</td>
 <td class="{{.State}}">{{.State}}</td>
 <td>{{if or .StepsPassed .StepsFailed}}<span class="passed">{{.StepsPassed}} passed</span>{{if .StepsFailed}}, <span class="failed">{{.StepsFailed}} failed</span>{{end}}{{end}}</td>
 <td>{{ago .Enqueued}}</td><td>{{took .}}</td></tr>
-{{else}}<tr><td colspan="8">No runs yet.</td></tr>{{end}}
+{{else}}<tr><td colspan="10">No runs yet.</td></tr>{{end}}
 </table></body></html>`))
 
 var runPage = template.Must(template.New("run").Funcs(funcs).Parse(`<!DOCTYPE html>
@@ -294,6 +315,8 @@ var runPage = template.Must(template.New("run").Funcs(funcs).Parse(`<!DOCTYPE ht
 <h1>#{{.ID}} {{.Repo}} <code>{{short .SHA}}</code></h1>
 <p>Branch <code>{{.Branch}}</code>, <span id="state" class="{{.State}}">{{.State}}</span>
 {{if .SupersededBy}}by <code>{{short .SupersededBy}}</code>{{end}} {{if .Err}}: {{.Err}}{{end}}</p>
+{{range .PRs}}<p>PR <a href="{{.URL}}">#{{.Number}} {{.Title}}</a>, <span class="pr-{{.State}}">{{.State}}</span></p>{{end}}
+{{if .Tags}}<p>Tags {{range .Tags}}<a href="https://github.com/{{$.Repo}}/releases/tag/{{.}}"><code>{{.}}</code></a> {{end}}</p>{{end}}
 <h2>Steps</h2>
 <table id="steps"><tr><th>Step</th><th>Result</th><th>Details</th></tr>
 {{range .Steps}}<tr><td>{{if .Log}}<a href="/runs/{{$.ID}}/files/{{.Log}}">{{.Name}}</a>{{else}}{{.Name}}{{end}}</td>
@@ -301,6 +324,11 @@ var runPage = template.Must(template.New("run").Funcs(funcs).Parse(`<!DOCTYPE ht
 {{if and (not .Passed) .Log}}<tr><td colspan="3"><details open><summary>Last 40 lines of {{.Log}}</summary><pre class="tail" data-log="/runs/{{$.ID}}/files/{{.Log}}"></pre></details></td></tr>{{end}}
 {{else}}<tr><td colspan="3">No steps yet. A step is a <code>ci: &lt;step&gt; pass|FAIL, &lt;details&gt;</code> line.</td></tr>{{end}}
 </table>
+<h2>GitHub checks</h2>
+<p>GitHub's own results for this commit. A release's heavy jobs (CodeQL, images, docs, conformance) run on its tag and show here once the release is published.</p>
+<table>{{range .Shown}}<tr><td>{{if .URL}}<a href="{{.URL}}">{{.Name}}</a>{{else}}{{.Name}}{{end}}</td><td class="check-{{.State}}">{{.State}}</td></tr>
+{{else}}<tr><td>None{{if .Skipped}} besides the skipped ones{{end}}.</td></tr>{{end}}</table>
+{{if .Skipped}}<p class="check-skipped">{{.Skipped}} skipped, such as test jobs that skip in local mode.</p>{{end}}
 <h2>Artifacts</h2>
 <ul id="files">{{range .Files}}<li><a href="/runs/{{$.ID}}/files/{{.Path}}">{{.Path}}</a> ({{.Size}} bytes)</li>
 {{else}}<li>None. make writes them to <code>$LOCAL_CI_ARTIFACTS</code>.</li>{{end}}</ul>
