@@ -102,6 +102,12 @@ func TestHTTP(t *testing.T) {
 	if _, page := get("/?repo=panyam/other", ""); strings.Contains(page, short(sha)) {
 		t.Errorf("another repo's list shows the run: %s", page)
 	}
+	if _, page := get(fmt.Sprintf("/runs/%d", j.ID), ""); !strings.Contains(page, `href="https://github.com/panyam/fake/pull/7">#7 a change</a>`) || !strings.Contains(page, `>CodeQL</a></td><td class="check-success">success`) {
+		t.Errorf("run page lacks the PR or GitHub's checks: %s", page)
+	}
+	if _, page := get("/", ""); !strings.Contains(page, `title="a change">#7</a>`) {
+		t.Errorf("list lacks the PR: %s", page)
+	}
 	if code, _ := get("/runs/99", ""); code != 404 {
 		t.Errorf("/runs/99 = %d, want 404", code)
 	}
