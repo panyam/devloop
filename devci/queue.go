@@ -71,6 +71,9 @@ type Job struct {
 	Linked time.Time `json:"linked,omitzero"`
 	// Tagged is what make tag-next did after a main job passed (see tagNext).
 	Tagged *TagResult `json:"tagged,omitempty"`
+	// CheckRun is the job's check run on GitHub, when an App is set (see startCheck).
+	CheckRun int64  `json:"check_run,omitempty"`
+	CheckErr string `json:"check_err,omitempty"`
 }
 
 // Done reports whether the job has finished, one way or another.
@@ -107,6 +110,12 @@ type Options struct {
 	RunnerRoots []string
 	// Keep is how many finished runs to keep, with their logs and artifacts; default 500.
 	Keep int
+	// App, when set, makes each run post a check run as well (see startCheck). SetApp
+	// replaces it.
+	App *App
+	// URL is where the dashboard answers, for check runs' details links; default
+	// http://localci:7317.
+	URL string
 }
 
 // Queue holds the jobs and runs them.
@@ -121,6 +130,21 @@ type Queue struct {
 	wg     sync.WaitGroup
 	base   context.Context // Start's, which jobs enqueued over HTTP run under
 	watch  watchState
+	app    *App
+}
+
+// App returns the GitHub App runs post check runs as, or nil.
+func (q *Queue) App() *App {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.app
+}
+
+// SetApp makes later runs post check runs as app, as after the setup page saves one.
+func (q *Queue) SetApp(app *App) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.app = app
 }
 
 // New makes a queue and loads the jobs from Root's state.json. Call Start to run them.
@@ -148,11 +172,14 @@ func New(opts Options, gh GitHub) (*Queue, error) {
 		}
 		opts.RunnerRoots = []string{filepath.Join(cache, "ci-actions")}
 	}
+	if opts.URL == "" {
+		opts.URL = "http://localci:7317"
+	}
 	if opts.Host == "" {
 		opts.Host, _ = os.Hostname()
 		opts.Host, _, _ = strings.Cut(opts.Host, ".")
 	}
-	q := &Queue{opts: opts, gh: gh, ready: make(chan *Job, 1024), cancel: map[int]context.CancelFunc{}}
+	q := &Queue{opts: opts, gh: gh, ready: make(chan *Job, 1024), cancel: map[int]context.CancelFunc{}, app: opts.App}
 	if err := q.load(); err != nil {
 		return nil, err
 	}
@@ -236,6 +263,7 @@ func (q *Queue) add(req Request) *Job {
 	q.mu.Unlock()
 	for _, o := range old {
 		q.post(o, "error", "superseded by "+short(req.SHA))
+		q.finishCheck(o)
 	}
 	q.land(q.ctx(), j)
 	return j
@@ -347,6 +375,7 @@ func (q *Queue) run(ctx context.Context, j *Job) {
 	q.saveLocked()
 	q.mu.Unlock()
 	defer cancel()
+	q.startCheck(j)
 
 	state, msg := q.execute(jctx, j)
 	stopped := jctx.Err() != nil
@@ -359,9 +388,12 @@ func (q *Queue) run(ctx context.Context, j *Job) {
 		q.post(j, "error", "local-ci couldn't run on "+q.opts.Host)
 	default:
 		q.finish(j, state, msg)
-		if j.Kind == KindMain && state == Passed {
-			q.tagNext(ctx, j)
-		}
+	}
+	if !stopped {
+		q.finishCheck(j)
+	}
+	if !stopped && j.Kind == KindMain && state == Passed {
+		q.tagNext(ctx, j)
 	}
 	if !stopped {
 		// A PR opened after the push, or a release's tags, exist by now.

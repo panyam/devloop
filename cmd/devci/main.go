@@ -36,6 +36,7 @@ func main() {
 	addr := flag.String("addr", "127.0.0.1:7317", "where to listen; loopback only")
 	workers := flag.Int("workers", 3, "runs at once")
 	keep := flag.Int("keep", 500, "finished runs to keep; older ones go with their logs and artifacts")
+	url := flag.String("url", "http://localci:7317", "where the dashboard answers, for check runs' details links")
 	watchEvery := flag.Duration("watch-every", time.Minute, "how often to check local-mode repos' default branches for new heads; 0 turns it off")
 	root := flag.String("root", filepath.Join(cache, "local-ci", "serve"), "state, logs and worktrees")
 	var runnerRoots []string
@@ -53,7 +54,12 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	q, err := serve.New(serve.Options{Root: *root, Workers: *workers, RunnerRoots: runnerRoots, Keep: *keep}, serve.GH{})
+	// A GitHub App saved by the setup page makes each run post a check run too.
+	app, err := serve.LoadApp(filepath.Join(*root, "app"))
+	if err != nil {
+		log.Fatalf("local-ci-serve: reading the GitHub App: %v", err)
+	}
+	q, err := serve.New(serve.Options{Root: *root, Workers: *workers, RunnerRoots: runnerRoots, Keep: *keep, App: app, URL: *url}, serve.GH{})
 	if err != nil {
 		log.Fatal(err)
 	}

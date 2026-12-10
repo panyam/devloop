@@ -175,5 +175,6 @@ func (q *Queue) skip(req Request, why string) {
 	q.saveLocked()
 	q.mu.Unlock()
 	q.post(j, "success", why)
+	q.finishCheck(j)
 	q.link(j)
 }

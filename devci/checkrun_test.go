@@ -1,6 +1,8 @@
 package serve
 
 import (
+	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -89,5 +91,56 @@ func TestCheckOutputCapsAnnotations(t *testing.T) {
 	out := checkOutput(j, f.clone)
 	if len(out.Annotations) != maxAnnotations || !strings.Contains(out.Text, "10 more findings") {
 		t.Errorf("%d annotations, text %q", len(out.Annotations), out.Text)
+	}
+}
+
+func TestRunsPostCheckRuns(t *testing.T) {
+	f := newFixture(t)
+	app, api := testApp(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	q := f.queue(ctx, Options{App: app, URL: "http://localci:7317"})
+
+	pass := waitFor(t, q, f.enqueue(q, f.commit("a", map[string]string{"code": "0"}), "a").ID, Passed)
+	failed := waitFor(t, q, f.enqueue(q, f.commit("b", map[string]string{"code": "1"}), "b").ID, Failed)
+	slow := f.enqueue(q, f.commit("c", map[string]string{"code": "0", "sleep": "30"}), "c")
+	waitFor(t, q, slow.ID, Running)
+	waitFor(t, q, f.enqueue(q, f.commit("c", map[string]string{"code": "0"}), "c").ID, Passed)
+
+	api.mu.Lock()
+	reqs, bodies := strings.Join(api.requests, "\n"), strings.Join(api.bodies, "\n")
+	api.mu.Unlock()
+	if got := strings.Count(reqs, "POST /repos/panyam/fake/check-runs token"); got < 4 {
+		t.Errorf("%d check runs created, want one per run:\n%s", got, reqs)
+	}
+	if !strings.Contains(reqs, "PATCH /repos/panyam/fake/check-runs/5 token") {
+		t.Errorf("no check run completed:\n%s", reqs)
+	}
+	for _, want := range []string{
+		`"status":"in_progress"`,
+		`"conclusion":"success"`, `"title":"make ci passed: 1 step"`,
+		`"conclusion":"failure"`,
+		`"conclusion":"cancelled"`,
+		fmt.Sprintf(`"details_url":"http://localci:7317/runs/%d"`, pass.ID),
+		fmt.Sprintf(`"details_url":"http://localci:7317/runs/%d"`, failed.ID),
+	} {
+		if !strings.Contains(bodies, want) {
+			t.Errorf("no request body has %s", want)
+		}
+	}
+	if j, _ := q.Job(pass.ID); j.CheckRun != 5 || j.CheckErr != "" {
+		t.Errorf("job check run = %d, err %q", j.CheckRun, j.CheckErr)
+	}
+}
+
+func TestNoAppNoCheckRuns(t *testing.T) {
+	f := newFixture(t)
+	_, api := testApp(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	q := f.queue(ctx, Options{})
+	waitFor(t, q, f.enqueue(q, f.commit("a", map[string]string{"code": "0"}), "a").ID, Passed)
+	if len(api.requests) != 0 {
+		t.Errorf("requests without an App: %v", api.requests)
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // CheckName is the check run each local run posts, beside the ci/local status.
@@ -224,4 +225,76 @@ func plural(n int, word string) string {
 		return word
 	}
 	return word + "s"
+}
+
+// conclusion maps a finished job's state to a check run's conclusion.
+func conclusion(state string) string {
+	switch state {
+	case Passed:
+		return "success"
+	case Superseded:
+		return "cancelled"
+	case Skipped:
+		return "neutral"
+	default:
+		return "failure"
+	}
+}
+
+// startCheck creates the job's in-progress check run, when an App is set.
+func (q *Queue) startCheck(j *Job) {
+	app := q.App()
+	if app == nil {
+		return
+	}
+	var cr struct {
+		ID int64 `json:"id"`
+	}
+	err := app.Do(j.Repo, "POST", "/repos/"+j.Repo+"/check-runs", map[string]any{
+		"name": CheckName, "head_sha": j.SHA, "status": "in_progress",
+		"started_at": time.Now().UTC().Format(time.RFC3339), "details_url": q.runURL(j),
+		"output": map[string]string{"title": "make ci running on " + q.opts.Host, "summary": "Run #" + strconv.Itoa(j.ID) + " is running."},
+	}, &cr)
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if err != nil {
+		j.CheckErr = err.Error()
+		return
+	}
+	j.CheckRun = cr.ID
+	q.saveLocked()
+}
+
+// finishCheck completes the job's check run with its conclusion and output. A job that never
+// started one, such as a skipped version commit, gets one created already completed.
+func (q *Queue) finishCheck(j *Job) {
+	app := q.App()
+	if app == nil {
+		return
+	}
+	q.mu.Lock()
+	job := *j
+	q.mu.Unlock()
+	body := map[string]any{
+		"name": CheckName, "status": "completed", "conclusion": conclusion(job.State),
+		"completed_at": time.Now().UTC().Format(time.RFC3339), "details_url": q.runURL(&job),
+		"output": checkOutput(job, job.Dir),
+	}
+	var err error
+	if job.CheckRun != 0 {
+		err = app.Do(job.Repo, "PATCH", fmt.Sprintf("/repos/%s/check-runs/%d", job.Repo, job.CheckRun), body, nil)
+	} else {
+		body["head_sha"] = job.SHA
+		err = app.Do(job.Repo, "POST", "/repos/"+job.Repo+"/check-runs", body, nil)
+	}
+	if err != nil {
+		q.mu.Lock()
+		j.CheckErr = err.Error()
+		q.saveLocked()
+		q.mu.Unlock()
+	}
+}
+
+func (q *Queue) runURL(j *Job) string {
+	return strings.TrimRight(q.opts.URL, "/") + "/runs/" + strconv.Itoa(j.ID)
 }
