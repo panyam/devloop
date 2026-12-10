@@ -176,6 +176,7 @@ type Queue struct {
 	base   context.Context // Start's, which jobs enqueued over HTTP run under
 	watch  watchState
 	app    *App
+	pipes  pipelineCache
 }
 
 // App returns the GitHub App runs post check runs as, or nil.
