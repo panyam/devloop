@@ -12,6 +12,7 @@ concurrency:
 
 jobs:
   test:
+    if: vars.CI_MODE != 'local' || github.event.pull_request.head.repo.fork
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -22,7 +23,4 @@ jobs:
 
       - uses: panyam/ci-actions/go-build-cache@v0.1.2
 
-      # make test runs make checks first, which needs staticcheck.
-      - run: go install honnef.co/go/tools/cmd/staticcheck@v0.8.2
-
-      - run: make test
+      - run: make ci-test

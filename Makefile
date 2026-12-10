@@ -29,6 +29,16 @@ checks:
 test: checks
 	go test ./... -v
 
+# CI lives in scripts/ci.sh. Each GitHub job sets up tools and runs one `make ci-<group>`.
+ci:
+	./scripts/ci.sh all
+
+ci-test:
+	./scripts/ci.sh test
+
+# The pre-push hook runs this while CI_MODE is not local.
+prepush: test
+
 # Test coverage targets
 coverage:
 	@echo "Running tests with coverage..."
@@ -130,11 +140,11 @@ coverage-clean:
 	rm -rf reports/
 	@echo "Coverage files cleaned"
 
-# Install git hooks from scripts/ into .git/hooks/
-install-hooks:
-	@cp scripts/pre-push .git/hooks/pre-push
-	@chmod +x .git/hooks/pre-push
-	@echo "Git hooks installed."
+# Install local-ci's pre-push hook into .git/hooks/
+hooks:
+	scripts/local-ci install-hook
+
+install-hooks: hooks
 
 # Install required Go tools
 install-tools:
