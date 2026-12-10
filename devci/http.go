@@ -450,9 +450,19 @@ A release's <code>local-heavy-gate</code> job skips GitHub's heavy jobs when tha
 <script>
 const log = document.getElementById("log"), state = document.getElementById("state");
 const es = new EventSource("/runs/{{.ID}}/log");
-es.onmessage = e => { log.textContent += e.data + "\n"; log.scrollTop = log.scrollHeight; };
+// Lines arrive one event each, and are appended as one text node per frame: adding them to
+// textContent one by one re-copies the whole log each time, which stalls on a long log.
+let lines = [], queued = false;
+const flush = () => {
+  queued = false;
+  if (!lines.length) return;
+  log.append(document.createTextNode(lines.join("\n") + "\n"));
+  lines = [];
+  log.scrollTop = log.scrollHeight;
+};
+es.onmessage = e => { lines.push(e.data); if (!queued) { queued = true; requestAnimationFrame(flush); } };
 // A running page reloads when the run finishes, so the steps and artifacts show in full.
-es.addEventListener("done", e => { es.close(); if (state.textContent !== e.data) location.reload(); });
+es.addEventListener("done", e => { es.close(); flush(); if (state.textContent !== e.data) location.reload(); });
 // Heavy checks: the release workflows, dispatched on the run's branch without a release.
 const heavy = document.getElementById("heavy");
 const h = s => String(s).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"})[c]);
