@@ -1,0 +1,62 @@
+# devci
+
+devci runs local-ci in the background, one daemon for every repo on the machine. In
+`CI_MODE=local`, the pre-push hook from [panyam/ci-actions](https://github.com/panyam/ci-actions)
+hands it each pushed commit, and the push goes through at once. devci runs the commit's CI, posts
+`ci/local`, watches default branches, tags releases, and serves a dashboard at
+http://127.0.0.1:7317. It moved here from ci-actions, where it was `local-ci-serve`, at
+ci-actions v0.5.1.
+
+## Install
+
+```
+go install github.com/panyam/devloop/cmd/devci@latest   # or make install-devci in a clone
+devci install
+```
+
+- `devci install` copies the binary to `~/.cache/local-ci/serve/bin/devci`, so a later
+  `go install` doesn't replace the running daemon's file. On macOS it loads the launch agent
+  `com.github.panyam.devci` with install's `PATH`, so runs find the same go, node, gh and make. It
+  removes local-ci-serve's agent first, since both listen on 7317. It waits for launchd to drop the
+  old agent, then checks `/health`. Elsewhere it prints how to run `devci serve`.
+- `devci status` says whether the daemon answers, and lists unfinished runs.
+- `devci stop` unloads the agent and removes it. Pushes in local mode then run `make ci` inline.
+- `devci serve [-addr] [-workers 3] [-keep 500] [-root] [-runner-root dir]... [-watch-every 1m] [-url]`
+  runs the daemon in the foreground. The launch agent runs this.
+- `LOCAL_CI_SERVE` is the URL `install` and `status` check (default `http://127.0.0.1:7317`).
+
+State stays under `~/.cache/local-ci/serve`, where local-ci-serve kept it: `state.json`, `logs/`,
+`artifacts/`, `wt/`, the GitHub App in `app/`, and the agent's `daemon.log`.
+
+## What ci-actions provides
+
+ci-actions keeps the per-repo pieces, and each works without devci. devci depends on these:
+
+- The hook sends `POST /enqueue` with JSON `{dir, repo, sha, branch, runner}`. `runner` is the
+  `local-ci.sh` that `scripts/local-ci` downloaded under `~/.cache/ci-actions`, and devci runs
+  only a runner under that folder or a `-runner-root`.
+- devci runs `local-ci.sh --sha <sha> --branch <branch>` in a detached worktree, with
+  `--target ci-heavy --context ci/local-heavy` for a heavy run. local-ci.sh posts the final status,
+  the report and the PR comment.
+- make sees `LOCAL_CI_ARTIFACTS`, a folder for step logs and reports, and prints
+  `ci: <step> pass|FAIL, <details>` lines. devci's step tables and check runs read both.
+- A main run uses the commit's own `scripts/local-ci`, and a pass runs the commit's
+  `make tag-next`.
+
+## The daemon
+
+- The daemon waits for GitHub to have a queued commit, then posts a pending `ci/local` saying it's queued. dagbump's PR wait counts a PR with no checks after a minute as passing, so that status has to come early. Then it runs the hook's own `local-ci` with `--sha` and `--branch` in a detached worktree of the clone that pushed, 3 at a time. `local-ci` posts the final status, the report and the PR comment as it does inline.
+- A newer push to the same branch supersedes an unfinished run, which gets an `error` status naming the newer commit. Commits on the default branch never supersede each other, so every merge commit gets a status.
+- The dashboard at http://127.0.0.1:7317 lists runs with their passed and failed steps, the PRs that contain each commit and the tags on it, and `/?repo=<owner/repo>` lists one repo's. A run's page also lists GitHub's own checks on the commit, apart from skipped ones. A release's heavy jobs run on its tag, so the release commit's page shows them once the release is published. The daemon asks GitHub for PRs and checks when the commit lands and when the run ends, and the run page asks again when it's 30 seconds old.
+- When a tag points at a run's commit, its page has a Release section: the previous release with the same tag prefix (prereleases skipped), each PR merged in between with its title, head and the local run of that head, and the commits pushed straight to the branch, such as the release commit. It reads first-parent history in the clone: a `Merge pull request #N` commit's second parent is the PR's head and its body holds the title, and a subject ending in `(#N)` is a squash merge. `/runs/<id>/release` serves it as JSON.
+- A run's page lists the repo's release workflows at that commit, the ones that run on `release:` and also have `workflow_dispatch:`. Its Run button dispatches the ticked ones on the run's branch with `gh workflow run <file> --ref <branch>`, so a stack of merged PRs gets the heavy checks without a release. Their results show under GitHub checks. Workflows that deploy or publish start unticked: ones that ask for pages, id-token, packages or contents write, push an image, or run npm publish or a Pages deploy. A dispatch runs the branch's current head, so the page warns when the branch has moved past the run's commit. `POST /runs/<id>/heavy` with `{"workflows": [...]}` does the same, and accepts only workflows that list names. A run's page has a step table from the `ci: <step> pass|FAIL, <details>` lines, a link to each step's `<step>.log`, the last 40 lines of each failed step's log, every file in the run's artifacts folder, and the whole log, followed live. `/runs`, `/runs/<id>/steps` and `/runs/<id>/files` serve the same as JSON. Files are read through `os.Root`, so neither a path nor a symlink leaves the folder. With `127.0.0.1 localci local-ci` in `/etc/hosts`, http://localci:7317 and http://local-ci:7317 work too.
+- Anything that reaches `/enqueue` picks the script it runs, so the daemon guards it three ways. It listens on loopback only. It answers only requests addressed to `127.0.0.1`, `localhost`, `localci` or `local-ci`, so a web page can't reach it through a domain that resolves to 127.0.0.1. `/enqueue` requires `Content-Type: application/json`, which a browser won't send cross-origin without a preflight. And it runs only a `local-ci.sh` under `~/.cache/ci-actions`, where `scripts/local-ci` downloads ci-actions. `-runner-root <dir>` adds a folder, such as a ci-actions checkout used with `LOCAL_CI_HOME`.
+- `state.json` under `~/.cache/local-ci/serve` keeps the runs, and a restart runs unfinished ones again. It keeps the newest 500 finished runs (`-keep`), and an older run's log and artifacts folder go with it. `devci status` lists unfinished runs. `devci stop` unloads the daemon, and pushes run inline again.
+- The daemon also watches the default branch of each repo it has run, when the repo's `CI_MODE` is `local` (panyam/ci-actions#45). Every minute (`-watch-every`) it reads the branch's head from GitHub, and a head with no run yet gets one, run with the commit's own `scripts/local-ci`. So the merge commits GitHub makes get a run, and ten merges while the daemon was stopped get one run on the newest. A head with a version tag whose parent passed is recorded as skipped, with a green `ci/local`: it's the version commit `make tag-next` pushed.
+- After a run on the default branch passes, when the commit is still the head on origin and no version tag points at it, the daemon runs the commit's `make tag-next` in a fresh worktree, with `LOCAL_CI_BRANCH` set. The target makes the version commit and its tags and pushes them. A repo without the target isn't tagged. The run page shows the tags, or why nothing was tagged, with the target's log.
+- With a GitHub App, each run also posts a `local-ci` check run (panyam/ci-actions#46): the step table, each failed step's last 40 lines, and annotations in the PR's diff from `path:line` findings and Go test failures. GitHub's Checks API takes only an App's token. http://localci:7317/setup/github-app creates a private App with checks: write and no webhook through GitHub's manifest flow, and saves its ID and key under `~/.cache/local-ci/serve/app` with mode 0600. Install the App on the repos it should post to. The `ci/local` status still posts, so branch protection that requires it keeps working without the App.
+- A run page's "Run heavy here" button runs the commit's `make ci-heavy` on this machine (panyam/ci-actions#47). The heavy run posts `ci/local-heavy` and a `local-ci heavy` check run, without touching the light run's PR comment or report. Heavy runs go one at a time in a lane of their own, so light runs never wait behind them. Every `.sarif` file a heavy run leaves in `$LOCAL_CI_ARTIFACTS` uploads to code scanning on the run's branch, so local CodeQL alerts land in the Security tab.
+- http://localci:7317/pipeline shows where each PR is (panyam/ci-actions#50): light CI on its head, merge, the earliest main run that contains it, the earliest version tag and published release that contain it, and the heavy checks on that release's commit. It covers open PRs and those merged since the release before the newest. Each watched repo gets a DAG, PRs to main runs to versions to releases, drawn as plain SVG, and a strip of stages per PR. A run whose commit is a PR's head or merge commit shows that PR's strip.
+- After each watch scan, a PR merged since the daemon first followed PRs (`~/.cache/local-ci/serve/comments-since`) gets one comment, marked `<!-- local-ci pipeline -->`, with its stages. The daemon edits it as stages pass. Its run links go to the runs' ci-reports reports, which anyone reading the PR can open.
+- A finished run's page has a Re-run button (`POST /runs/<id>/rerun`), for a run that failed for a reason outside its commit, such as Docker not running. On a branch other than the default it's refused when a newer commit there has a run.
+- The run list sorts by any column (click its header, again to flip) and filters as you type. It refreshes its rows every 3 seconds, and keeps the sort and filter in the URL's hash. Chips keep runs with a PR, runs without one, runs on the default branch, or releases. A push run on a branch with no PR offers Open PR, which opens one into the default branch titled from the commit's message. On start the daemon links older runs to their PRs and tags, and until then a run counts as neither with nor without a PR.
