@@ -95,3 +95,27 @@ func ghJSON(v any, path string) error {
 	}
 	return json.Unmarshal(out, v)
 }
+
+// BranchHead reads the branch's commit on GitHub.
+func (GH) BranchHead(repo, branch string) (string, error) {
+	var b struct {
+		Commit struct {
+			SHA string `json:"sha"`
+		} `json:"commit"`
+	}
+	if err := ghJSON(&b, "repos/"+repo+"/branches/"+branch); err != nil {
+		return "", err
+	}
+	return b.Commit.SHA, nil
+}
+
+// Dispatch runs `gh workflow run <workflow> --ref <ref>`.
+func (GH) Dispatch(repo, workflow, ref string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "gh", "workflow", "run", workflow, "-R", repo, "--ref", ref).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}

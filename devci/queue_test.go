@@ -13,9 +13,27 @@ import (
 )
 
 type fakeGH struct {
-	mu       sync.Mutex
-	missing  map[string]bool // commits GitHub doesn't have yet
-	statuses []string        // "<sha12> <state> <description>"
+	mu         sync.Mutex
+	missing    map[string]bool   // commits GitHub doesn't have yet
+	statuses   []string          // "<sha12> <state> <description>"
+	heads      map[string]string // branch -> its commit on GitHub
+	dispatched []string          // "<workflow> <ref>"
+}
+
+func (f *fakeGH) BranchHead(_, branch string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if h, ok := f.heads[branch]; ok {
+		return h, nil
+	}
+	return "", fmt.Errorf("no branch %s", branch)
+}
+
+func (f *fakeGH) Dispatch(_, workflow, ref string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.dispatched = append(f.dispatched, workflow+" "+ref)
+	return nil
 }
 
 func (f *fakeGH) HasCommit(_, sha string) bool {
@@ -79,7 +97,7 @@ func newFixture(t *testing.T) *fixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f := &fixture{t: t, root: filepath.Join(base, "root"), record: filepath.Join(base, "record"), gh: &fakeGH{missing: map[string]bool{}}}
+	f := &fixture{t: t, root: filepath.Join(base, "root"), record: filepath.Join(base, "record"), gh: &fakeGH{missing: map[string]bool{}, heads: map[string]string{}}}
 	origin := filepath.Join(base, "origin.git")
 	run(t, base, "git", "init", "-q", "--bare", "-b", "main", origin)
 	f.clone = filepath.Join(base, "clone")
@@ -103,6 +121,7 @@ func (f *fixture) commit(branch string, files map[string]string) string {
 	run(f.t, f.clone, "git", "checkout", "-q", "-B", branch)
 	_ = os.Remove(filepath.Join(f.clone, "sleep"))
 	for name, body := range files {
+		os.MkdirAll(filepath.Dir(filepath.Join(f.clone, name)), 0o755)
 		if err := os.WriteFile(filepath.Join(f.clone, name), []byte(body), 0o644); err != nil {
 			f.t.Fatal(err)
 		}
