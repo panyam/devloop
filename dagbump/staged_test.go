@@ -141,3 +141,74 @@ func TestLatestRelease(t *testing.T) {
 		t.Errorf("GitLab: %q, %v", got, err)
 	}
 }
+
+func (f *prFixture) publish(t *testing.T, version string) (string, error) {
+	t.Helper()
+	g, err := BuildGraph(f.m)
+	must(t, err)
+	u, err := g.Get("base")
+	must(t, err)
+	u.Project.Remote = "github.com/acme/base"
+	out := &bytes.Buffer{}
+	_, err = g.Publish(u, &Runner{Out: out}, ReleaseOptions{Version: version})
+	return out.String(), err
+}
+
+// Two tag-only releases after v0.1.0's GitHub release: publish gives the
+// newest one a release whose notes cover both.
+func TestPublish(t *testing.T) {
+	f := newPRFixture(t)
+	f.set(t, "releases", "v0.1.0")
+	_, _, err := f.releaseWith(t, ReleaseOptions{NextPatch: true, NoForgeRelease: true})
+	must(t, err)
+	sh(t, f.dir, `git checkout -q -b feat && echo x > feat.go && git add feat.go && git commit -q -m "feat: inner" &&
+		git checkout -q main && git merge -q --no-ff feat -m "Merge pull request #12 from acme/feat" -m "Add foo"`)
+	_, _, err = f.releaseWith(t, ReleaseOptions{NextPatch: true, NoForgeRelease: true})
+	must(t, err)
+	if n := f.calls(t, "release create"); n != 0 {
+		t.Fatalf("tag-only releases created %d releases", n)
+	}
+
+	out, err := f.publish(t, "")
+	must(t, err)
+	if f.calls(t, "release create v0.1.2 --verify-tag") != 1 {
+		t.Fatalf("gh calls:\n%s\noutput:\n%s", readText(t, f.log), out)
+	}
+	notes := readText(t, f.state+"/notes")
+	if !strings.Contains(notes, "- #12 Add foo") || !strings.Contains(notes, "- fix: something (") || strings.Contains(notes, "release:") {
+		t.Errorf("notes:\n%s", notes)
+	}
+
+	out, err = f.publish(t, "")
+	must(t, err)
+	if n := f.calls(t, "release create"); n != 1 || !strings.Contains(out, "v0.1.2 already has a GitHub release") {
+		t.Errorf("second publish: %d creates, output:\n%s", n, out)
+	}
+}
+
+func TestPublishOlderTagAndRefusals(t *testing.T) {
+	f := newPRFixture(t)
+	f.set(t, "releases", "v0.1.0")
+	_, _, err := f.releaseWith(t, ReleaseOptions{NextPatch: true, NoForgeRelease: true})
+	must(t, err)
+	commitFile(t, f.dir, "g.go", "fix: later")
+	_, _, err = f.releaseWith(t, ReleaseOptions{NextPatch: true, NoForgeRelease: true})
+	must(t, err)
+
+	_, err = f.publish(t, "v0.1.1")
+	must(t, err)
+	if f.calls(t, "release create v0.1.1 ") != 1 || f.calls(t, "release create v0.1.2") != 0 {
+		t.Errorf("gh calls:\n%s", readText(t, f.log))
+	}
+	if notes := readText(t, f.state+"/notes"); !strings.Contains(notes, "fix: something") || strings.Contains(notes, "fix: later") {
+		t.Errorf("v0.1.1 notes:\n%s", notes)
+	}
+
+	sh(t, f.dir, "git tag -a v0.1.3 -m v0.1.3")
+	if _, err := f.publish(t, "v0.1.3"); err == nil || !strings.Contains(err.Error(), "not on origin") {
+		t.Errorf("local-only tag: err = %v", err)
+	}
+	if _, err := f.publish(t, "v9.9.9"); err == nil || !strings.Contains(err.Error(), "no tag at v9.9.9") {
+		t.Errorf("missing tag: err = %v", err)
+	}
+}

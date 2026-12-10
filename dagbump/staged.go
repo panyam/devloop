@@ -5,6 +5,8 @@ import (
 	"os"
 	"regexp"
 	"strings"
+
+	"golang.org/x/mod/semver"
 )
 
 var githubMerge = regexp.MustCompile(`^Merge pull request (#\d+) from `)
@@ -104,4 +106,71 @@ func (o ReleaseOptions) changelogNotes(notes string) string {
 		return ""
 	}
 	return notes
+}
+
+// Publish creates the forge release for a version that a tag-only release
+// (NoForgeRelease) already pushed, which starts the workflows that run on
+// a published release. The version is opts.Version, or the unit's latest
+// tag. The notes list the PRs and commits since the unit's newest
+// published release. With no earlier release, or nothing to list, they
+// are the tag's annotation. Then it runs publishSteps as a resume does,
+// so an npm package already published and a release that already exists
+// are left alone. It refuses a tag that origin lacks, and a unit whose
+// publish.github_release is false.
+func (g *Graph) Publish(u *Unit, r *Runner, opts ReleaseOptions) (*ReleasePlan, error) {
+	p := u.Project
+	if gr := u.Config.Publish.GitHubRelease; gr != nil && !*gr {
+		return nil, fmt.Errorf("%s sets publish.github_release: false; there is no release to publish", u.Name)
+	}
+	r.Env, r.Base = g.goEnv(), p.Dir
+	v := opts.Version
+	if v == "" {
+		v = u.Version
+	}
+	if v == "" {
+		return nil, fmt.Errorf("%s has no version tag to publish", u.Name)
+	}
+	if !strings.HasPrefix(v, "v") {
+		v = "v" + v
+	}
+	rp, err := resumePlan(u, v)
+	if err != nil {
+		return nil, err
+	}
+	tag := rp.Tags[0]
+	if err := tagsOnOrigin(p, rp.Tags); err != nil {
+		return nil, err
+	}
+	prefix := strings.TrimSuffix(strings.TrimSuffix(tag, v), "/")
+	prev, err := forgeFor(p).LatestRelease(p, prefix)
+	if err != nil {
+		return nil, err
+	}
+	fmt.Fprintf(r.Out, "publish %s %s (previous release: %s)\n", u.Name, tag, dashIfEmpty(prev))
+	if prev == tag {
+		r.Note("%s already has a %s release", tag, forgeFor(p).Name())
+		return rp, nil
+	}
+	notes := ""
+	if prev != "" && semver.Compare(strings.TrimPrefix(strings.TrimPrefix(prev, prefix), "/"), v) < 0 {
+		if notes, err = writeChangeNotes(u, prev, tag); err != nil {
+			return nil, err
+		}
+	}
+	if notes == "" {
+		if notes, err = tagNotes(p, tag); err != nil {
+			return nil, err
+		}
+	}
+	if notes != "" {
+		defer os.Remove(notes)
+	}
+	if u.NpmPublish() == "direct" {
+		if err := checkNpmLogin(p, r, rp.Npm); err != nil {
+			return nil, err
+		}
+	}
+	r.Env = append(r.Env, "V="+v, "NOTES="+notes)
+	opts.Resume, opts.NoForgeRelease = true, false
+	return rp, g.publishSteps(u, r, rp, notes, opts)
 }
