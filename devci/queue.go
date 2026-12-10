@@ -31,6 +31,13 @@ const (
 // Context is the commit status context the queue posts, the same one local-ci.sh posts.
 const Context = "ci/local"
 
+// Job kinds. A push job runs the runner its request names. The daemon starts main jobs itself
+// (see Watch), so they run the scripts/local-ci that the commit pins, as the pre-push hook does.
+const (
+	KindPush = ""
+	KindMain = "main"
+)
+
 // Request is what the pre-push hook sends for one pushed commit.
 type Request struct {
 	Dir    string `json:"dir"`    // the clone that pushed, which has the commit
@@ -38,6 +45,7 @@ type Request struct {
 	SHA    string `json:"sha"`    // the full commit hash
 	Branch string `json:"branch"` // the branch pushed, empty for none
 	Runner string `json:"runner"` // the hook's local-ci.sh, so a run uses the repo's pinned ci-actions
+	Kind   string `json:"kind,omitempty"`
 }
 
 // Job is one commit's run.
@@ -188,9 +196,17 @@ func (q *Queue) Enqueue(req Request) (*Job, error) {
 	if req.Dir == "" || req.Repo == "" || req.SHA == "" || req.Runner == "" {
 		return nil, errors.New("dir, repo, sha and runner are required")
 	}
+	if req.Kind != KindPush {
+		return nil, errors.New("a request can only start a push run")
+	}
 	if err := q.checkRunner(req.Runner); err != nil {
 		return nil, err
 	}
+	return q.add(req), nil
+}
+
+// add queues a job for req, which the caller has checked.
+func (q *Queue) add(req Request) *Job {
 	q.mu.Lock()
 	q.nextID++
 	j := &Job{Request: req, ID: q.nextID, State: Waiting, Enqueued: time.Now()}
@@ -216,7 +232,7 @@ func (q *Queue) Enqueue(req Request) (*Job, error) {
 		q.post(o, "error", "superseded by "+short(req.SHA))
 	}
 	q.land(q.ctx(), j)
-	return j, nil
+	return j
 }
 
 // Jobs returns a copy of every job, newest first.
@@ -371,7 +387,17 @@ func (q *Queue) execute(ctx context.Context, j *Job) (state, msg string) {
 	if j.Branch != "" {
 		args = append(args, "--branch", j.Branch)
 	}
-	cmd := exec.CommandContext(ctx, j.Runner, args...)
+	runner := j.Runner
+	if j.Kind == KindMain {
+		// The commit's own pin, run as the hook runs it: scripts/local-ci local-ci <args>.
+		if _, err := os.Stat(filepath.Join(wt, "scripts", "local-ci")); err != nil {
+			fmt.Fprintf(logf, "local-ci serve: %s has no scripts/local-ci\n", short(j.SHA))
+			return Errored, short(j.SHA) + " has no scripts/local-ci"
+		}
+		runner = "bash"
+		args = append([]string{"scripts/local-ci", "local-ci"}, args...)
+	}
+	cmd := exec.CommandContext(ctx, runner, args...)
 	cmd.Dir = wt
 	cmd.Stdout, cmd.Stderr = logf, logf
 	if err := os.RemoveAll(j.Artifacts); err != nil {
