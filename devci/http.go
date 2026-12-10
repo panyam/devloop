@@ -73,7 +73,8 @@ func Handler(q *Queue) http.Handler {
 			jobs = kept
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		listPage.Execute(w, listView{Repo: repo, Jobs: jobs})
+		watched, at := q.LastScan()
+		listPage.Execute(w, listView{Repo: repo, Jobs: jobs, Watched: watched, ScannedAt: at})
 	})
 	mux.HandleFunc("GET /runs/{id}", func(w http.ResponseWriter, r *http.Request) {
 		j, ok := jobFor(q, w, r)
@@ -221,8 +222,10 @@ func files(j Job) []File {
 }
 
 type listView struct {
-	Repo string // the filter, empty for every repo
-	Jobs []Job
+	Repo      string // the filter, empty for every repo
+	Jobs      []Job
+	Watched   []Watched // from the last Scan
+	ScannedAt time.Time
 }
 
 type runView struct {
@@ -349,6 +352,7 @@ code,pre{font:12px ui-monospace,monospace}pre{background:#f6f6f6;padding:1rem;ov
 pre.tail{max-height:20em}summary{cursor:pointer;color:#555}
 .passed,.check-success,.pr-merged{color:#176f2c}.check-failure,.check-cancelled,.check-timed_out,.check-error{color:#b42318}
 .check-queued,.check-in_progress,.check-pending,.pr-open{color:#8a6100}.check-skipped,.check-neutral,.pr-closed{color:#777}
+.kind{font-size:11px;padding:0 .3rem;border:1px solid #aaa;border-radius:3px;color:#555}.skipped{color:#777}.watched{color:#555}
 .passed{color:#176f2c}.failed,.error{color:#b42318}.running,.queued,.waiting{color:#8a6100}.superseded{color:#777}
 </style>`
 
@@ -356,11 +360,13 @@ var listPage = template.Must(template.New("list").Funcs(funcs).Parse(`<!DOCTYPE 
 <html><head><title>local-ci serve</title><meta http-equiv="refresh" content="3">` + style + `</head><body>
 <h1>local-ci serve{{if .Repo}}: {{.Repo}}{{end}}</h1>
 {{if .Repo}}<p><a href="/">All repos</a></p>{{end}}
+{{if .Watched}}<p class="watched">Watching {{range $i, $w := .Watched}}{{if $i}}, {{end}}<a href="/?repo={{$w.Repo}}">{{$w.Repo}}</a> <code>{{$w.Branch}}</code> at <code>{{short $w.Head}}</code>{{end}}. Checked {{ago .ScannedAt}}.</p>
+{{else}}<p class="watched">Watching no repos yet. A repo is watched once it has a run here and its CI_MODE is local.</p>{{end}}
 <table><tr><th>#</th><th>Repo</th><th>Branch</th><th>Commit</th><th>PR</th><th>Tags</th><th>State</th><th>Steps</th><th>Queued</th><th>Took</th></tr>
-{{range .Jobs}}<tr><td><a href="/runs/{{.ID}}">{{.ID}}</a></td><td><a href="/?repo={{.Repo}}">{{.Repo}}</a></td><td>{{.Branch}}</td>
+{{range .Jobs}}<tr><td><a href="/runs/{{.ID}}">{{.ID}}</a></td><td><a href="/?repo={{.Repo}}">{{.Repo}}</a></td><td>{{.Branch}}{{if eq .Kind "main"}} <span class="kind">main</span>{{end}}</td>
 <td><a href="https://github.com/{{.Repo}}/commit/{{.SHA}}"><code>{{short .SHA}}</code></a></td>
 <td>{{range .PRs}}<a href="{{.URL}}" title="{{.Title}}">#{{.Number}}</a> <span class="pr-{{.State}}">{{.State}}</span> {{end}}</td>
-<td>{{range .Tags}}<code>{{.}}</code> {{end}}</td>
+<td>{{range .Tags}}<code>{{.}}</code> {{end}}{{with .Tagged}}{{range .Tags}}→ <code>{{.}}</code> {{end}}{{end}}</td>
 <td class="{{.State}}">{{.State}}</td>
 <td>{{if or .StepsPassed .StepsFailed}}<span class="passed">{{.StepsPassed}} passed</span>{{if .StepsFailed}}, <span class="failed">{{.StepsFailed}} failed</span>{{end}}{{end}}</td>
 <td>{{ago .Enqueued}}</td><td>{{took .}}</td></tr>
@@ -373,7 +379,9 @@ var runPage = template.Must(template.New("run").Funcs(funcs).Parse(`<!DOCTYPE ht
 <h1>#{{.ID}} {{.Repo}} <code>{{short .SHA}}</code></h1>
 <p>Branch <code>{{.Branch}}</code>, <span id="state" class="{{.State}}">{{.State}}</span>
 {{if .SupersededBy}}by <code>{{short .SupersededBy}}</code>{{end}} {{if .Err}}: {{.Err}}{{end}}</p>
+{{if eq .Kind "main"}}<p>The daemon started this run: it's a new head of <code>{{.Branch}}</code>.</p>{{end}}
 {{range .PRs}}<p>PR <a href="{{.URL}}">#{{.Number}} {{.Title}}</a>, <span class="pr-{{.State}}">{{.State}}</span></p>{{end}}
+{{with .Tagged}}<p>make tag-next: {{if .Tags}}tagged {{range .Tags}}<a href="https://github.com/{{$.Repo}}/releases/tag/{{.}}"><code>{{.}}</code></a> {{end}}on <a href="https://github.com/{{$.Repo}}/commit/{{.Commit}}"><code>{{short .Commit}}</code></a>{{end}}{{if .Note}} {{.Note}}{{end}}{{if .Log}} (<a href="/runs/{{$.ID}}/files/tag-next.log">log</a>){{end}}</p>{{end}}
 {{if .Tags}}<p>Tags {{range .Tags}}<a href="https://github.com/{{$.Repo}}/releases/tag/{{.}}"><code>{{.}}</code></a> {{end}}</p>{{end}}
 {{with .Release}}<h2>Release {{.Tag}}</h2>
 <p>This commit is a release. It ships everything since {{if .Prev}}<a href="https://github.com/{{$.Repo}}/releases/tag/{{.Prev}}"><code>{{.Prev}}</code></a>{{else}}the start of the history{{end}}:

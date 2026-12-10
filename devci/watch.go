@@ -19,6 +19,8 @@ var versionTag = regexp.MustCompile(`^(.*/)?v\d+\.\d+\.\d+$`)
 type watchState struct {
 	mu    sync.Mutex
 	modes map[string]watchedMode // repo -> its CI_MODE, and when it was read
+	last  []Watched              // what the last Scan checked
+	at    time.Time
 }
 
 type watchedMode struct {
@@ -79,7 +81,17 @@ func (q *Queue) Scan() []Watched {
 		}
 		q.add(req)
 	}
+	q.watch.mu.Lock()
+	q.watch.last, q.watch.at = out, time.Now()
+	q.watch.mu.Unlock()
 	return out
+}
+
+// LastScan returns what the last Scan checked and when, without asking GitHub.
+func (q *Queue) LastScan() ([]Watched, time.Time) {
+	q.watch.mu.Lock()
+	defer q.watch.mu.Unlock()
+	return append([]Watched(nil), q.watch.last...), q.watch.at
 }
 
 // candidates lists each repo with a job here, from its newest job, with its default branch.

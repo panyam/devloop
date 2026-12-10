@@ -2,6 +2,10 @@ package serve
 
 import (
 	"context"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -45,8 +49,33 @@ func TestTagNextAfterAPass(t *testing.T) {
 	f.gh.heads["main"] = head
 	f.gh.mu.Unlock()
 	q.Scan()
-	if jobs := mainJobs(q); len(jobs) != 2 || jobs[0].SHA != head || jobs[0].State != Skipped {
-		t.Errorf("after tag-next, jobs = %+v, want its version commit skipped", jobs)
+	jobs := mainJobs(q)
+	if len(jobs) != 2 || jobs[0].SHA != head || jobs[0].State != Skipped {
+		t.Fatalf("after tag-next, jobs = %+v, want its version commit skipped", jobs)
+	}
+
+	srv := httptest.NewServer(Handler(q))
+	defer srv.Close()
+	get := func(path string) string {
+		resp, err := http.Get(srv.URL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return string(b)
+	}
+	list := get("/")
+	for _, want := range []string{"Watching <a href=", `>panyam/fake</a> <code>main</code> at <code>` + short(head), `<span class="kind">main</span>`, "→ <code>v1.0.1</code>", `class="skipped">skipped`} {
+		if !strings.Contains(list, want) {
+			t.Errorf("list lacks %q", want)
+		}
+	}
+	if page := get(fmt.Sprintf("/runs/%d", j.ID)); !strings.Contains(page, "make tag-next: tagged") || !strings.Contains(page, "<code>v1.0.1</code></a> on") || !strings.Contains(page, "tag-next.log\">log</a>") {
+		t.Errorf("run page lacks the tag result: %s", page)
+	}
+	if page := get(fmt.Sprintf("/runs/%d", jobs[0].ID)); !strings.Contains(page, fmt.Sprintf("version commit; its parent passed in run #%d", j.ID)) {
+		t.Errorf("skipped run's page lacks its reason: %s", page)
 	}
 }
 
