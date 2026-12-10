@@ -38,7 +38,8 @@ var (
 // A merge commit names its PR in its subject and its PR's title in its body; its second parent
 // is the PR's head. A squash merge names its PR as "(#N)" at the end of its subject.
 func (q *Queue) Release(j Job) *Release {
-	tags := tagsAt(j.Dir, j.SHA)
+	dir := q.cloneFor(j.Repo, j.Dir)
+	tags := tagsAt(dir, j.SHA)
 	if len(tags) == 0 {
 		return nil
 	}
@@ -55,7 +56,7 @@ func (q *Queue) Release(j Job) *Release {
 	if !strings.Contains(tag[len(prefix):], "-") {
 		args = append(args, "--exclude", prefix+"*-*")
 	}
-	if out, err := git(j.Dir, append(args, j.SHA+"^")...); err == nil {
+	if out, err := git(dir, append(args, j.SHA+"^")...); err == nil {
 		r.Prev = strings.TrimSpace(out)
 	}
 	rng := []string{"log", "--first-parent", "--format=%H%x1f%P%x1f%s%x1f%b%x1e"}
@@ -64,7 +65,7 @@ func (q *Queue) Release(j Job) *Release {
 	} else {
 		rng = append(rng, "-n", strconv.Itoa(releaseLimit), j.SHA)
 	}
-	out, err := git(j.Dir, rng...)
+	out, err := git(dir, rng...)
 	if err != nil {
 		return r
 	}

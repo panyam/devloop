@@ -34,7 +34,7 @@ const linkEvery = 30 * time.Second
 // link fetches the job's PRs, checks and tags, and saves them. Errors leave the last values.
 func (q *Queue) link(j *Job) {
 	info, err := q.gh.Commit(j.Repo, j.SHA)
-	tags := tagsAt(j.Dir, j.SHA)
+	tags := tagsAt(q.cloneFor(j.Repo, j.Dir), j.SHA)
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if err == nil {

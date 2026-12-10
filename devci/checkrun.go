@@ -296,7 +296,7 @@ func (q *Queue) finishCheck(j *Job) {
 	body := map[string]any{
 		"name": checkNameOf(&job), "status": "completed", "conclusion": conclusion(job.State),
 		"completed_at": time.Now().UTC().Format(time.RFC3339), "details_url": q.runURL(&job),
-		"output": checkOutput(job, job.Dir),
+		"output": checkOutput(job, q.cloneFor(job.Repo, job.Dir)),
 	}
 	var err error
 	if job.CheckRun != 0 {

@@ -112,6 +112,20 @@ func (q *Queue) candidates() []Watched {
 	return out
 }
 
+// cloneFor returns dir while it's still a clone, else another clone of repo here, else "". A
+// run pushed from a worktree keeps that worktree's path after it's removed.
+func (q *Queue) cloneFor(repo, dir string) string {
+	if defaultBranch(dir) != "" {
+		return dir
+	}
+	for _, w := range q.candidates() {
+		if w.Repo == repo {
+			return w.Dir
+		}
+	}
+	return ""
+}
+
 // isLocal reports whether the repo's CI_MODE is local. In any other mode GitHub runs its CI.
 func (q *Queue) isLocal(repo string) bool {
 	q.watch.mu.Lock()

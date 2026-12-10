@@ -473,12 +473,18 @@ func (q *Queue) execute(ctx context.Context, j *Job) (state, msg string) {
 
 	wt := filepath.Join(q.opts.Root, "wt", strings.ReplaceAll(j.Repo, "/", "_"), fmt.Sprintf("%d-%s", j.ID, short(j.SHA)))
 	_ = os.RemoveAll(wt)
-	if out, err := git(j.Dir, "worktree", "add", "-q", "--detach", wt, j.SHA); err != nil {
+	// A run queued before a restart may name a worktree that's gone since.
+	clone := q.cloneFor(j.Repo, j.Dir)
+	if clone == "" {
+		fmt.Fprintf(logf, "local-ci serve: %s has no clone here any more\n", j.Repo)
+		return Errored, j.Repo + " has no clone here any more"
+	}
+	if out, err := git(clone, "worktree", "add", "-q", "--detach", wt, j.SHA); err != nil {
 		fmt.Fprintf(logf, "local-ci serve: couldn't add a worktree at %s: %s\n", j.SHA, out)
 		return Errored, "couldn't check out " + short(j.SHA) + ": " + strings.TrimSpace(out)
 	}
 	defer func() {
-		if out, err := git(j.Dir, "worktree", "remove", "--force", wt); err != nil {
+		if out, err := git(clone, "worktree", "remove", "--force", wt); err != nil {
 			fmt.Fprintf(logf, "local-ci serve: couldn't remove the worktree: %s\n", out)
 		}
 	}()

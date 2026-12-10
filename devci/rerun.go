@@ -21,25 +21,18 @@ func (q *Queue) Rerun(id int) (Job, error) {
 	req := j.Request
 	// On a branch other than the default, this run would cancel a newer commit's, so it's
 	// refused. The default branch's runs never cancel each other.
-	if j.Kind == KindPush && j.Branch != "" && j.Branch != defaultBranch(j.Dir) {
+	dir := q.cloneFor(j.Repo, j.Dir)
+	if j.Kind == KindPush && j.Branch != "" && j.Branch != defaultBranch(dir) {
 		for _, o := range q.Jobs() {
 			if o.ID > j.ID && o.Repo == j.Repo && o.Branch == j.Branch && o.Kind == KindPush && o.SHA != j.SHA {
 				return Job{}, fmt.Errorf("%s has a newer commit, in run #%d", j.Branch, o.ID)
 			}
 		}
 	}
-	if defaultBranch(req.Dir) == "" {
-		dir := ""
-		for _, w := range q.candidates() {
-			if w.Repo == req.Repo {
-				dir = w.Dir
-			}
-		}
-		if dir == "" {
-			return Job{}, fmt.Errorf("%s has no clone here any more", req.Repo)
-		}
-		req.Dir = dir
+	if dir == "" {
+		return Job{}, fmt.Errorf("%s has no clone here any more", req.Repo)
 	}
+	req.Dir = dir
 	if req.Kind == KindPush {
 		if err := q.checkRunner(req.Runner); err != nil {
 			return Job{}, err
