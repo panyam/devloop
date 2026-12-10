@@ -29,6 +29,7 @@ import (
 //	GET  /runs/{id}/files every file in the run's artifacts folder as JSON
 //	GET  /runs/{id}/files/{path...}  one of those files
 //	GET  /setup/github-app the page that creates a GitHub App for check runs (see appSetup)
+//	GET  /pipeline        where each PR is, light CI to release, per watched repo (see Pipeline)
 //	GET  /runs/{id}/release the PRs and direct commits a release commit ships (see Release)
 //	GET  /runs/{id}/heavy the release workflows at the run's commit (see Heavy)
 //	POST /runs/{id}/heavy {"workflows": [...]} dispatches those on the run's branch
@@ -41,6 +42,7 @@ import (
 func Handler(q *Queue) http.Handler {
 	mux := http.NewServeMux()
 	setup := &appSetup{q: q}
+	mux.HandleFunc("GET /pipeline", pipelineHandler(q))
 	mux.HandleFunc("GET /setup/github-app", setup.page)
 	mux.HandleFunc("GET /setup/github-app/callback", setup.callback)
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "ok\n") })
@@ -275,12 +277,13 @@ type runView struct {
 	// Shown are GitHub's checks minus skipped ones. In local mode every test job skips.
 	Shown   []Check
 	Skipped int
-	Release *Release // set when a tag points at the commit
-	Heavy   []Job    // heavy runs of the same commit, newest first
+	Release *Release    // set when a tag points at the commit
+	Heavy   []Job       // heavy runs of the same commit, newest first
+	Pipe    *PRPipeline // the PR whose head or merge commit this run is, if any
 }
 
 func newRunView(q *Queue, j Job) *runView {
-	v := &runView{Job: j, Steps: Steps(j), Files: files(j), Release: q.Release(j)}
+	v := &runView{Job: j, Steps: Steps(j), Files: files(j), Release: q.Release(j), Pipe: q.PipelineFor(j.Repo, j.SHA)}
 	for _, o := range q.Jobs() {
 		if o.Kind == KindHeavy && o.Repo == j.Repo && o.SHA == j.SHA && o.ID != j.ID {
 			v.Heavy = append(v.Heavy, o)
@@ -405,6 +408,7 @@ pre.tail{max-height:20em}summary{cursor:pointer;color:#555}
 var listPage = template.Must(template.New("list").Funcs(funcs).Parse(`<!DOCTYPE html>
 <html><head><title>local-ci serve</title><meta http-equiv="refresh" content="3">` + style + `</head><body>
 <h1>local-ci serve{{if .Repo}}: {{.Repo}}{{end}}</h1>
+<p><a href="/pipeline{{if .Repo}}?repo={{.Repo}}{{end}}">Pipeline</a>: where each PR is, from light CI to release.</p>
 {{if .Repo}}<p><a href="/">All repos</a></p>{{end}}
 {{if .Watched}}<p class="watched">Watching {{range $i, $w := .Watched}}{{if $i}}, {{end}}<a href="/?repo={{$w.Repo}}">{{$w.Repo}}</a> <code>{{$w.Branch}}</code> at <code>{{short $w.Head}}</code>{{end}}. Checked {{ago .ScannedAt}}.</p>
 {{else}}<p class="watched">Watching no repos yet. A repo is watched once it has a run here and its CI_MODE is local.</p>{{end}}
@@ -419,8 +423,8 @@ var listPage = template.Must(template.New("list").Funcs(funcs).Parse(`<!DOCTYPE 
 {{else}}<tr><td colspan="10">No runs yet.</td></tr>{{end}}
 </table></body></html>`))
 
-var runPage = template.Must(template.New("run").Funcs(funcs).Parse(`<!DOCTYPE html>
-<html><head><title>#{{.ID}} {{.Repo}} {{short .SHA}}</title>` + style + `</head><body>
+var runPage = template.Must(template.New("run").Funcs(funcs).Funcs(template.FuncMap{"mark": stageMark}).Parse(stripTmpl + `<!DOCTYPE html>
+<html><head><title>#{{.ID}} {{.Repo}} {{short .SHA}}</title>` + style + pipelineStyle + `</head><body>
 <p><a href="/">All runs</a></p>
 <h1>#{{.ID}} {{.Repo}} <code>{{short .SHA}}</code></h1>
 <p>Branch <code>{{.Branch}}</code>, <span id="state" class="{{.State}}">{{.State}}</span>
@@ -432,6 +436,7 @@ var runPage = template.Must(template.New("run").Funcs(funcs).Parse(`<!DOCTYPE ht
 {{if .SARIFErr}}<p class="failed">Code scanning upload failed: {{.SARIFErr}}</p>{{end}}{{end}}
 {{if .CheckErr}}<p class="failed">Check run: {{.CheckErr}}</p>{{end}}
 {{range .PRs}}<p>PR <a href="{{.URL}}">#{{.Number}} {{.Title}}</a>, <span class="pr-{{.State}}">{{.State}}</span></p>{{end}}
+{{with .Pipe}}<p>Pipeline of <a href="{{.PR.URL}}">#{{.PR.Number}}</a> (<a href="/pipeline?repo={{$.Repo}}">all</a>):</p>{{template "strip" .}}{{end}}
 {{with .Tagged}}<p>make tag-next: {{if .Tags}}tagged {{range .Tags}}<a href="https://github.com/{{$.Repo}}/releases/tag/{{.}}"><code>{{.}}</code></a> {{end}}on <a href="https://github.com/{{$.Repo}}/commit/{{.Commit}}"><code>{{short .Commit}}</code></a>{{end}}{{if .Note}} {{.Note}}{{end}}{{if .Log}} (<a href="/runs/{{$.ID}}/files/tag-next.log">log</a>){{end}}</p>{{end}}
 {{if .Tags}}<p>Tags {{range .Tags}}<a href="https://github.com/{{$.Repo}}/releases/tag/{{.}}"><code>{{.}}</code></a> {{end}}</p>{{end}}
 {{with .Release}}<h2>Release {{.Tag}}</h2>

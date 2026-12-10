@@ -3,6 +3,9 @@ package serve
 import (
 	"context"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -135,5 +138,34 @@ func TestPipeline(t *testing.T) {
 	}
 	if pp := q.PipelineFor(repo, m3); pp == nil || pp.PR.Number != 13 {
 		t.Errorf("PipelineFor the merge commit = %+v", pp)
+	}
+
+	srv := httptest.NewServer(Handler(q))
+	defer srv.Close()
+	get := func(path string) string {
+		resp, err := http.Get(srv.URL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		return string(b)
+	}
+	page := get("/pipeline?repo=panyam/fake")
+	for _, want := range []string{
+		`<svg class="dag"`, `<text class="dag-head"`, "✓ #11 one", "✓ release v1.0.1", `class="dag-edge"`,
+		`<span class="stage stage-done" title="release">✓ release: <a href="r101">released v1.0.1</a></span>`,
+		`<span class="stage stage-failed" title="light CI">✗ light CI:`,
+		`<span class="stage stage-waiting" title="merge">◷ merge: <a href="u14">auto-merge on</a></span>`,
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("/pipeline lacks %q", want)
+		}
+	}
+	if page := get(fmt.Sprintf("/runs/%d", run3)); !strings.Contains(page, `Pipeline of <a href="u13">#13</a>`) || !strings.Contains(page, "main run: <a href=") {
+		t.Errorf("the merge commit's run page lacks #13's strip")
+	}
+	if page := get(fmt.Sprintf("/runs/%d", light1)); !strings.Contains(page, `Pipeline of <a href="u11">#11</a>`) {
+		t.Errorf("the PR head's run page lacks #11's strip")
 	}
 }
