@@ -288,10 +288,7 @@ func dag(repo string, prs []PRPipeline, published []ReleaseInfo) ([]DAGNode, [][
 	}
 	for _, pp := range prs {
 		prID := fmt.Sprintf("pr-%d", pp.PR.Number)
-		add(DAGNode{ID: prID, Column: 0, Label: fmt.Sprintf("#%d %s", pp.PR.Number, pp.PR.Title), State: pp.Stages[len(pp.Stages)-1].State, Link: pp.PR.URL})
-		if len(pp.Stages) > 1 {
-			nodes[indexOf(nodes, prID)].State = prState(pp)
-		}
+		add(DAGNode{ID: prID, Column: 0, Label: fmt.Sprintf("#%d %s", pp.PR.Number, pp.PR.Title), State: prState(pp), Link: pp.PR.URL})
 		from := prID
 		if pp.MainRun != 0 {
 			id := fmt.Sprintf("run-%d", pp.MainRun)
@@ -315,7 +312,8 @@ func dag(repo string, prs []PRPipeline, published []ReleaseInfo) ([]DAGNode, [][
 	return nodes, edges
 }
 
-// prState is a PR node's colour: its furthest stage, or the first that failed.
+// prState is a PR node's colour: failed when any stage failed, else its light CI's state. Its
+// later stages show in the columns to its right.
 func prState(pp PRPipeline) string {
 	for _, s := range pp.Stages {
 		if s.State == StageFailed {
@@ -332,15 +330,6 @@ func stageNamed(pp PRPipeline, name string) Stage {
 		}
 	}
 	return Stage{State: StageNone}
-}
-
-func indexOf(nodes []DAGNode, id string) int {
-	for i, n := range nodes {
-		if n.ID == id {
-			return i
-		}
-	}
-	return -1
 }
 
 func jobStage(state string) string {
