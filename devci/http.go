@@ -28,6 +28,8 @@ import (
 //	GET  /runs/{id}/steps the steps as JSON (see Steps)
 //	GET  /runs/{id}/files every file in the run's artifacts folder as JSON
 //	GET  /runs/{id}/files/{path...}  one of those files
+//	GET  /runs/{id}/heavy the release workflows at the run's commit (see Heavy)
+//	POST /runs/{id}/heavy {"workflows": [...]} dispatches those on the run's branch
 //
 // It answers only requests addressed to a loopback name (see allowedHosts), so a web page can't
 // reach it by pointing its own domain at 127.0.0.1. /enqueue also requires a JSON Content-Type,
@@ -36,8 +38,7 @@ func Handler(q *Queue) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "ok\n") })
 	mux.HandleFunc("POST /enqueue", func(w http.ResponseWriter, r *http.Request) {
-		if mt, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); mt != "application/json" {
-			http.Error(w, "Content-Type must be application/json", http.StatusUnsupportedMediaType)
+		if !jsonBody(w, r) {
 			return
 		}
 		var req Request
@@ -90,6 +91,43 @@ func Handler(q *Queue) http.Handler {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(Steps(j))
+	})
+	mux.HandleFunc("GET /runs/{id}/heavy", func(w http.ResponseWriter, r *http.Request) {
+		j, ok := jobFor(q, w, r)
+		if !ok {
+			return
+		}
+		h, err := q.Heavy(j)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(h)
+	})
+	mux.HandleFunc("POST /runs/{id}/heavy", func(w http.ResponseWriter, r *http.Request) {
+		if !jsonBody(w, r) {
+			return
+		}
+		j, ok := jobFor(q, w, r)
+		if !ok {
+			return
+		}
+		var body struct {
+			Workflows []string `json:"workflows"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&body); err != nil {
+			http.Error(w, "bad request: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+		started, err := q.RunHeavy(j, body.Workflows)
+		w.Header().Set("Content-Type", "application/json")
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			json.NewEncoder(w).Encode(map[string]any{"started": started, "error": err.Error()})
+			return
+		}
+		json.NewEncoder(w).Encode(map[string]any{"started": started})
 	})
 	mux.HandleFunc("GET /runs/{id}/files", func(w http.ResponseWriter, r *http.Request) {
 		j, ok := jobFor(q, w, r)
@@ -197,6 +235,16 @@ func newRunView(j Job) *runView {
 		}
 	}
 	return v
+}
+
+// jsonBody refuses a request without a JSON Content-Type, which a browser can't send to another
+// origin without a preflight.
+func jsonBody(w http.ResponseWriter, r *http.Request) bool {
+	if mt, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); mt != "application/json" {
+		http.Error(w, "Content-Type must be application/json", http.StatusUnsupportedMediaType)
+		return false
+	}
+	return true
 }
 
 func jobFor(q *Queue, w http.ResponseWriter, r *http.Request) (Job, bool) {
@@ -329,6 +377,8 @@ var runPage = template.Must(template.New("run").Funcs(funcs).Parse(`<!DOCTYPE ht
 <table>{{range .Shown}}<tr><td>{{if .URL}}<a href="{{.URL}}">{{.Name}}</a>{{else}}{{.Name}}{{end}}</td><td class="check-{{.State}}">{{.State}}</td></tr>
 {{else}}<tr><td>None{{if .Skipped}} besides the skipped ones{{end}}.</td></tr>{{end}}</table>
 {{if .Skipped}}<p class="check-skipped">{{.Skipped}} skipped, such as test jobs that skip in local mode.</p>{{end}}
+<h2>Heavy checks</h2>
+<div id="heavy"><p>Reading the release workflows…</p></div>
 <h2>Artifacts</h2>
 <ul id="files">{{range .Files}}<li><a href="/runs/{{$.ID}}/files/{{.Path}}">{{.Path}}</a> ({{.Size}} bytes)</li>
 {{else}}<li>None. make writes them to <code>$LOCAL_CI_ARTIFACTS</code>.</li>{{end}}</ul>
@@ -340,6 +390,26 @@ const es = new EventSource("/runs/{{.ID}}/log");
 es.onmessage = e => { log.textContent += e.data + "\n"; log.scrollTop = log.scrollHeight; };
 // A running page reloads when the run finishes, so the steps and artifacts show in full.
 es.addEventListener("done", e => { es.close(); if (state.textContent !== e.data) location.reload(); });
+// Heavy checks: the release workflows, dispatched on the run's branch without a release.
+const heavy = document.getElementById("heavy");
+const h = s => String(s).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"})[c]);
+fetch("/runs/{{.ID}}/heavy").then(async r => {
+  if (!r.ok) { heavy.innerHTML = "<p>" + h(await r.text()) + "</p>"; return; }
+  const d = await r.json(), ws = d.workflows || [];
+  if (!ws.length) { heavy.innerHTML = "<p>No workflow here runs on a release and by hand.</p>"; return; }
+  heavy.innerHTML = "<p>A release runs these. This button runs them on <code>" + h(d.branch) + "</code> without one. Their results show under GitHub checks.</p>" +
+    (d.moved ? '<p class="failed"><code>' + h(d.branch) + "</code> is at <code>" + h(d.head.slice(0, 12)) + "</code> now, so they would run that commit, not this run's.</p>" : "") +
+    ws.map(w => '<label><input type="checkbox" value="' + h(w.file) + '"' + (w.publishes ? "" : " checked") + "> " + h(w.name) +
+      " <code>" + h(w.file) + "</code>" + (w.publishes ? ' <span class="failed">deploys or publishes</span>' : "") + "</label><br>").join("") +
+    '<p><button id="run-heavy">Run on ' + h(d.branch) + '</button> <span id="heavy-result"></span></p>';
+  document.getElementById("run-heavy").onclick = async () => {
+    const files = [...heavy.querySelectorAll("input:checked")].map(i => i.value), out = document.getElementById("heavy-result");
+    out.textContent = "Starting…";
+    const res = await fetch("/runs/{{.ID}}/heavy", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({workflows: files})});
+    const body = await res.json();
+    out.textContent = (body.started && body.started.length ? "Started " + body.started.join(", ") + ". " : "") + (body.error || "Reload in a minute for their results.");
+  };
+});
 // Failed steps show their log's last 40 lines.
 for (const pre of document.querySelectorAll("pre.tail")) {
   fetch(pre.dataset.log).then(r => r.text()).then(t => { pre.textContent = t.trimEnd().split("\n").slice(-40).join("\n"); pre.scrollTop = pre.scrollHeight; });
