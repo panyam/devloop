@@ -702,6 +702,11 @@ type ReleaseOptions struct {
 	// Resume finishes a release whose tags are already on origin; see
 	// Graph.Resume.
 	Resume bool
+	// NextPatch releases the next patch version, and does nothing when the
+	// unit has no unreleased commits, such as when a version tag already
+	// points at HEAD. A runner that tags each green head can then call it
+	// on every pass. Release returns a nil plan when it did nothing.
+	NextPatch bool
 }
 
 // ReleasePlan is what Release will tag.
@@ -727,6 +732,16 @@ func (g *Graph) Release(u *Unit, r *Runner, opts ReleaseOptions) (*ReleasePlan, 
 			s = append(s, fmt.Sprintf("%s: %s %s < %s", depFile(e), e.Module, e.Required, e.Latest))
 		}
 		return nil, fmt.Errorf("%s lags its dependencies (%s); run `dagbump update %s` first", u.Name, strings.Join(s, "; "), u.Name)
+	}
+	if opts.NextPatch {
+		if opts.Bump != "" || opts.Version != "" {
+			return nil, errors.New("next-patch picks the version; leave out bump and version")
+		}
+		if len(u.Unreleased) == 0 && u.Version != "" && !opts.Force {
+			fmt.Fprintf(r.Out, "nothing to tag: %s has nothing unreleased since %s\n", u.Name, u.Version)
+			return nil, nil
+		}
+		opts.Bump = "patch"
 	}
 	if len(u.Unreleased) == 0 && u.Version != "" && !opts.Force {
 		return nil, fmt.Errorf("%s has nothing unreleased since %s", u.Name, u.Version)

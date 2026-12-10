@@ -1248,7 +1248,7 @@ package npm already serves.`,
 				release = g.Resume
 			}
 			rp, err := release(u, r, opts)
-			if err != nil {
+			if err != nil || rp == nil {
 				return err
 			}
 			verb := "released"
@@ -1262,6 +1262,7 @@ package npm already serves.`,
 	c.Flags().BoolVar(&dryRun, "dry-run", false, "print the steps only")
 	c.Flags().StringVar(&opts.Bump, "bump", "", "patch, minor or major")
 	c.Flags().StringVar(&opts.Version, "version", "", "explicit version instead of --bump")
+	c.Flags().BoolVar(&opts.NextPatch, "next-patch", false, "release the next patch version, or exit 0 doing nothing when there is nothing unreleased")
 	c.Flags().StringVar(&opts.Notes, "notes", "", "release-notes file: marker tag annotation and GitHub release body")
 	c.Flags().StringSliceVar(&opts.Only, "only", nil, "tag only these modules (folders) and the unit's modules that require them")
 	c.Flags().BoolVar(&opts.NoPush, "no-push", false, "stop after tagging locally")
