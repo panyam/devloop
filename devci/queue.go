@@ -69,6 +69,8 @@ type Job struct {
 	Tags   []string  `json:"tags,omitempty"`
 	Checks []Check   `json:"checks,omitempty"`
 	Linked time.Time `json:"linked,omitzero"`
+	// Tagged is what make tag-next did after a main job passed (see tagNext).
+	Tagged *TagResult `json:"tagged,omitempty"`
 }
 
 // Done reports whether the job has finished, one way or another.
@@ -357,6 +359,9 @@ func (q *Queue) run(ctx context.Context, j *Job) {
 		q.post(j, "error", "local-ci couldn't run on "+q.opts.Host)
 	default:
 		q.finish(j, state, msg)
+		if j.Kind == KindMain && state == Passed {
+			q.tagNext(ctx, j)
+		}
 	}
 	if !stopped {
 		// A PR opened after the push, or a release's tags, exist by now.
