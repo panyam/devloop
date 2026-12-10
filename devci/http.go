@@ -7,6 +7,7 @@ import (
 	"html/template"
 	"io"
 	"io/fs"
+	"log"
 	"mime"
 	"net"
 	"net/http"
@@ -35,6 +36,7 @@ import (
 //	POST /runs/{id}/heavy {"workflows": [...]} dispatches those on the run's branch
 //	POST /runs/{id}/heavy-local runs make ci-heavy here on the run's commit (see RunHeavyHere)
 //	POST /runs/{id}/rerun queues a fresh run of a finished run (see Rerun)
+//	POST /runs/{id}/open-pr opens a PR for a pushed branch with none (see OpenPR)
 //
 // It answers only requests addressed to a loopback name (see allowedHosts), so a web page can't
 // reach it by pointing its own domain at 127.0.0.1. /enqueue also requires a JSON Content-Type,
@@ -82,7 +84,9 @@ func Handler(q *Queue) http.Handler {
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		watched, at := q.LastScan()
-		listPage.Execute(w, listView{Repo: repo, Jobs: jobs, Watched: watched, ScannedAt: at})
+		if err := listPage.Execute(w, listView{Repo: repo, Jobs: q.listRows(jobs, watched), Watched: watched, ScannedAt: at}); err != nil {
+			log.Printf("local-ci serve: the run list stopped part way: %v", err)
+		}
 	})
 	mux.HandleFunc("GET /runs/{id}", func(w http.ResponseWriter, r *http.Request) {
 		j, ok := jobFor(q, w, r)
@@ -92,7 +96,9 @@ func Handler(q *Queue) http.Handler {
 		// A release's heavy checks finish minutes after the run, so the page asks GitHub again.
 		j, _ = q.Relink(j.ID)
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		runPage.Execute(w, newRunView(q, j))
+		if err := runPage.Execute(w, newRunView(q, j)); err != nil {
+			log.Printf("local-ci serve: run %d's page stopped part way: %v", j.ID, err)
+		}
 	})
 	mux.HandleFunc("GET /runs/{id}/steps", func(w http.ResponseWriter, r *http.Request) {
 		j, ok := jobFor(q, w, r)
@@ -146,6 +152,23 @@ func Handler(q *Queue) http.Handler {
 			return
 		}
 		json.NewEncoder(w).Encode(map[string]any{"started": started})
+	})
+	mux.HandleFunc("POST /runs/{id}/open-pr", func(w http.ResponseWriter, r *http.Request) {
+		if !jsonBody(w, r) {
+			return
+		}
+		j, ok := jobFor(q, w, r)
+		if !ok {
+			return
+		}
+		pr, err := q.OpenPR(j.ID)
+		w.Header().Set("Content-Type", "application/json")
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+			return
+		}
+		json.NewEncoder(w).Encode(pr)
 	})
 	mux.HandleFunc("POST /runs/{id}/rerun", func(w http.ResponseWriter, r *http.Request) {
 		if !jsonBody(w, r) {
@@ -265,9 +288,44 @@ func files(j Job) []File {
 
 type listView struct {
 	Repo      string // the filter, empty for every repo
-	Jobs      []Job
+	Jobs      []listRow
 	Watched   []Watched // from the last Scan
 	ScannedAt time.Time
+}
+
+// listRow is a run with what the list's chips filter on.
+type listRow struct {
+	Job
+	HasPR     bool // GitHub has a PR that contains the commit
+	OnDefault bool // the run is on its repo's default branch
+	Release   bool // a version tag points at the commit, or tag-next made one after it
+	CanOpenPR bool // see canOpenPR
+}
+
+// listRows works out each run's flags. Default branches come from the last scan, and from the
+// clone for a repo the watcher doesn't cover, once per repo.
+func (q *Queue) listRows(jobs []Job, watched []Watched) []listRow {
+	defaults := map[string]string{}
+	for _, w := range watched {
+		defaults[w.Repo] = w.Branch
+	}
+	rows := make([]listRow, 0, len(jobs))
+	for _, j := range jobs {
+		def, ok := defaults[j.Repo]
+		if !ok {
+			def = defaultBranch(q.cloneFor(j.Repo, j.Dir))
+			defaults[j.Repo] = def
+		}
+		r := listRow{Job: j, HasPR: len(j.PRs) > 0, OnDefault: j.Branch != "" && j.Branch == def, CanOpenPR: canOpenPR(j, def)}
+		for _, t := range j.Tags {
+			r.Release = r.Release || versionTag.MatchString(t)
+		}
+		if j.Tagged != nil && len(j.Tagged.Tags) > 0 {
+			r.Release = true
+		}
+		rows = append(rows, r)
+	}
+	return rows
 }
 
 type runView struct {
@@ -280,10 +338,13 @@ type runView struct {
 	Release *Release    // set when a tag points at the commit
 	Heavy   []Job       // heavy runs of the same commit, newest first
 	Pipe    *PRPipeline // the PR whose head or merge commit this run is, if any
+	// CanOpenPR offers Open PR on the page (see canOpenPR).
+	CanOpenPR bool
 }
 
 func newRunView(q *Queue, j Job) *runView {
 	v := &runView{Job: j, Steps: Steps(j), Files: files(j), Release: q.Release(j), Pipe: q.PipelineFor(j.Repo, j.SHA)}
+	v.CanOpenPR = canOpenPR(j, defaultBranch(q.cloneFor(j.Repo, j.Dir)))
 	for _, o := range q.Jobs() {
 		if o.Kind == KindHeavy && o.Repo == j.Repo && o.SHA == j.SHA && o.ID != j.ID {
 			v.Heavy = append(v.Heavy, o)
@@ -464,15 +525,17 @@ var listPage = template.Must(template.New("list").Funcs(funcs).Parse(`{{define "
 <p><a href="/pipeline{{if .Repo}}?repo={{.Repo}}{{end}}">Pipeline</a>: where each PR is, from light CI to release.{{if .Repo}} <a href="/">All repos</a>{{end}}</p>
 <div id="watched">{{if .Watched}}<p class="watched">Watching {{range $i, $w := .Watched}}{{if $i}}, {{end}}<a href="/?repo={{$w.Repo}}">{{$w.Repo}}</a> <code>{{$w.Branch}}</code> at <code>{{short $w.Head}}</code>{{end}}. Checked {{ago .ScannedAt}}.</p>
 {{else}}<p class="watched">Watching no repos yet. A repo is watched once it has a run here and its CI_MODE is local.</p>{{end}}</div>
-<p><input id="filter" type="search" placeholder="Filter runs: repo, branch, commit, PR, tag, state…" autocomplete="off"> <span id="count"></span></p>
+<p><input id="filter" type="search" placeholder="Filter runs: repo, branch, commit, PR, tag, state…" autocomplete="off">
+<span id="chips"><button data-f="all">All</button><button data-f="pr">With PR</button><button data-f="nopr">No PR</button><button data-f="default">Default branch</button><button data-f="release">Releases</button></span>
+<span id="count"></span></p>
 <table id="runs"><thead><tr><th data-col="id" data-num>#</th><th data-col="repo">Repo</th><th data-col="branch">Branch</th><th data-col="commit">Commit</th><th data-col="pr">PR</th><th data-col="tags">Tags</th><th data-col="state" data-num>State</th><th data-col="steps" data-num>Steps</th><th data-col="queued" data-num>Queued</th><th data-col="took" data-num>Took</th></tr></thead>
-<tbody>{{range .Jobs}}<tr><td data-sort="{{.ID}}"><a href="/runs/{{.ID}}">{{.ID}}</a></td><td><a href="/?repo={{.Repo}}">{{.Repo}}</a></td><td>{{.Branch}}{{if eq .Kind "main"}} <span class="kind">main</span>{{end}}{{if eq .Kind "heavy"}} <span class="kind">heavy</span>{{end}}</td>
+<tbody>{{range .Jobs}}<tr data-pr="{{if .Linked.IsZero}}?{{else if .HasPR}}1{{end}}" data-default="{{if .OnDefault}}1{{end}}" data-release="{{if .Release}}1{{end}}"><td data-sort="{{.ID}}"><a href="/runs/{{.ID}}">{{.ID}}</a></td><td><a href="/?repo={{.Repo}}">{{.Repo}}</a></td><td>{{.Branch}}{{if eq .Kind "main"}} <span class="kind">main</span>{{end}}{{if eq .Kind "heavy"}} <span class="kind">heavy</span>{{end}}</td>
 <td><a href="https://github.com/{{.Repo}}/commit/{{.SHA}}"><code>{{short .SHA}}</code></a></td>
-<td data-sort="{{range .PRs}}{{.Number}}{{end}}">{{range .PRs}}<a href="{{.URL}}" title="{{.Title}}">#{{.Number}}</a> <span class="pr-{{.State}}">{{.State}}</span> {{end}}</td>
+<td data-sort="{{range .PRs}}{{.Number}}{{end}}">{{range .PRs}}<a href="{{.URL}}" title="{{.Title}}">#{{.Number}}</a> <span class="pr-{{.State}}">{{.State}}</span> {{end}}{{if .CanOpenPR}}<button class="open-pr" data-id="{{.ID}}">Open PR</button>{{end}}</td>
 <td>{{template "tags" .Tags}}{{with .Tagged}}{{if .Tags}}→ {{template "tags" .Tags}}{{end}}{{end}}</td>
 <td data-sort="{{rank .State}}"><span class="pill {{.State}}">{{.State}}</span></td>
 <td data-sort="{{.StepsFailed}}.{{.StepsPassed}}">{{if or .StepsPassed .StepsFailed}}<span class="passed">{{.StepsPassed}} passed</span>{{if .StepsFailed}}, <span class="failed">{{.StepsFailed}} failed</span>{{end}}{{end}}</td>
-<td data-sort="{{unix .Enqueued}}" title="{{.Enqueued.Format "2006-01-02 15:04:05"}}">{{since .Enqueued}}</td><td data-sort="{{tookSecs .}}">{{took .}}</td></tr>
+<td data-sort="{{unix .Enqueued}}" title="{{.Enqueued.Format "2006-01-02 15:04:05"}}">{{since .Enqueued}}</td><td data-sort="{{tookSecs .Job}}">{{took .Job}}</td></tr>
 {{else}}<tr><td colspan="10">No runs yet.</td></tr>{{end}}</tbody>
 </table>
 <script>
@@ -484,6 +547,13 @@ let sortCol = "id", desc = true;
 const hash = new URLSearchParams(location.hash.slice(1));
 if (hash.get("sort")) { sortCol = hash.get("sort"); desc = hash.get("dir") !== "asc"; }
 filter.value = hash.get("q") || "";
+// Chips narrow the rows by what each run is: in a PR, not in one, on the default branch, a release.
+const chips = [...document.querySelectorAll("#chips button")];
+let chip = hash.get("f") || "all";
+// A run whose links GitHub hasn't been asked for yet ("?") counts as neither.
+const keep = r => chip === "pr" ? r.dataset.pr === "1" : chip === "nopr" ? r.dataset.pr === ""
+  : chip === "default" ? r.dataset.default === "1" : chip === "release" ? r.dataset.release === "1" : true;
+chips.forEach(c => c.onclick = () => { chip = c.dataset.f; apply(); });
 const key = (row, i, num) => {
   const c = row.cells[i]; if (!c) return "";
   const v = c.dataset.sort ?? c.textContent.trim().toLowerCase();
@@ -495,15 +565,25 @@ function apply() {
   if (i >= 0) rows.sort((a, b) => { const x = key(a, i, num), y = key(b, i, num); return (x < y ? -1 : x > y ? 1 : 0) * (desc ? -1 : 1); });
   const q = filter.value.trim().toLowerCase();
   let shown = 0;
-  for (const r of rows) { r.hidden = q !== "" && !r.textContent.toLowerCase().includes(q); if (!r.hidden) shown++; tbody.append(r); }
-  count.textContent = q ? shown + " of " + rows.length + " runs" : rows.length + " runs";
+  for (const r of rows) { r.hidden = !keep(r) || (q !== "" && !r.textContent.toLowerCase().includes(q)); if (!r.hidden) shown++; tbody.append(r); }
+  count.textContent = shown < rows.length ? shown + " of " + rows.length + " runs" : rows.length + " runs";
+  chips.forEach(c => c.classList.toggle("on", c.dataset.f === chip));
   heads.forEach(h => h.classList.toggle("sorted", h.dataset.col === sortCol));
   heads.forEach(h => h.dataset.dir = h.dataset.col === sortCol ? (desc ? "desc" : "asc") : "");
-  const p = new URLSearchParams({sort: sortCol, dir: desc ? "desc" : "asc"}); if (q) p.set("q", filter.value.trim());
+  const p = new URLSearchParams({sort: sortCol, dir: desc ? "desc" : "asc"}); if (q) p.set("q", filter.value.trim()); if (chip !== "all") p.set("f", chip);
   history.replaceState(null, "", "#" + p);
 }
 heads.forEach(h => h.onclick = () => { desc = h.dataset.col === sortCol ? !desc : h.hasAttribute("data-num"); sortCol = h.dataset.col; apply(); });
 filter.oninput = apply;
+// Open PR: the rows are swapped every 3s, so the table listens for the click.
+table.addEventListener("click", async e => {
+  const b = e.target.closest("button.open-pr"); if (!b) return;
+  b.disabled = true; b.textContent = "Opening…";
+  const res = await fetch("/runs/" + b.dataset.id + "/open-pr", {method: "POST", headers: {"Content-Type": "application/json"}, body: "{}"});
+  const body = await res.json();
+  if (body.url) { const a = document.createElement("a"); a.href = body.url; a.textContent = "#" + body.number; b.replaceWith(a); }
+  else { b.textContent = "Open PR"; b.disabled = false; b.title = body.error; alert(body.error); }
+});
 apply();
 setInterval(async () => {
   let res;
@@ -525,6 +605,10 @@ table#runs{width:100%;border-collapse:separate;border-spacing:0;border:1px solid
 #runs th.sorted{color:#111}#runs th[data-dir=desc]::after{content:" ▼";font-size:9px}#runs th[data-dir=asc]::after{content:" ▲";font-size:9px}
 #runs td{border-bottom:1px solid #f0f0f0;vertical-align:top}
 #runs td:nth-child(7),#runs td:nth-child(8),#runs td:nth-child(9),#runs td:nth-child(10){white-space:nowrap}
+#chips{margin-left:.5rem}#chips button{font:inherit;font-size:13px;padding:.25rem .6rem;border:1px solid #ccc;background:#fff;cursor:pointer}
+#chips button:first-child{border-radius:6px 0 0 6px}#chips button:last-child{border-radius:0 6px 6px 0}#chips button+button{border-left:none}
+#chips button.on{background:#1f6feb;border-color:#1f6feb;color:#fff}
+button.open-pr{font-size:12px;padding:.05rem .45rem;border:1px solid #1f6feb;color:#1f6feb;background:#fff;border-radius:5px;cursor:pointer}
 .more{color:#777;font-size:12px;cursor:help;border-bottom:1px dotted #aaa;white-space:nowrap}
 #runs tbody tr:nth-child(even){background:#fcfcfd}#runs tbody tr:hover{background:#f3f7ff}
 #runs tbody tr:last-child td{border-bottom:none}
@@ -546,6 +630,7 @@ var runPage = template.Must(template.New("run").Funcs(funcs).Funcs(template.Func
 {{if .SARIFErr}}<p class="failed">Code scanning upload failed: {{.SARIFErr}}</p>{{end}}{{end}}
 {{if .CheckErr}}<p class="failed">Check run: {{.CheckErr}}</p>{{end}}
 {{range .PRs}}<p>PR <a href="{{.URL}}">#{{.Number}} {{.Title}}</a>, <span class="pr-{{.State}}">{{.State}}</span></p>{{end}}
+{{if .CanOpenPR}}<p><code>{{.Branch}}</code> has no PR. <button id="open-pr">Open PR</button> <span id="open-pr-result"></span></p>{{end}}
 {{with .Pipe}}<p>Pipeline of <a href="{{.PR.URL}}">#{{.PR.Number}}</a> (<a href="/pipeline?repo={{$.Repo}}">all</a>):</p>{{template "strip" .}}{{end}}
 {{with .Tagged}}<p>make tag-next: {{if .Tags}}tagged {{range .Tags}}<a href="https://github.com/{{$.Repo}}/releases/tag/{{.}}"><code>{{.}}</code></a> {{end}}on <a href="https://github.com/{{$.Repo}}/commit/{{.Commit}}"><code>{{short .Commit}}</code></a>{{end}}{{if .Note}} {{.Note}}{{end}}{{if .Log}} (<a href="/runs/{{$.ID}}/files/tag-next.log">log</a>){{end}}</p>{{end}}
 {{if .Tags}}<p>Tags {{range .Tags}}<a href="https://github.com/{{$.Repo}}/releases/tag/{{.}}"><code>{{.}}</code></a> {{end}}</p>{{end}}
@@ -617,6 +702,14 @@ fetch("/runs/{{.ID}}/heavy").then(async r => {
     out.textContent = (body.started && body.started.length ? "Started " + body.started.join(", ") + ". " : "") + (body.error || "Reload in a minute for their results.");
   };
 });
+const op = document.getElementById("open-pr");
+if (op) op.onclick = async () => {
+  op.disabled = true;
+  const res = await fetch("/runs/{{.ID}}/open-pr", {method: "POST", headers: {"Content-Type": "application/json"}, body: "{}"});
+  const body = await res.json();
+  document.getElementById("open-pr-result").innerHTML = body.url ? 'Opened <a href="' + body.url + '">#' + body.number + "</a>." : h(body.error);
+  if (!body.url) op.disabled = false;
+};
 const rr = document.getElementById("rerun");
 if (rr) rr.onclick = async () => {
   const res = await fetch("/runs/{{.ID}}/rerun", {method: "POST", headers: {"Content-Type": "application/json"}, body: "{}"});

@@ -23,6 +23,8 @@ type fakeGH struct {
 	prs        []PRInfo
 	releases   []ReleaseInfo
 	comments   map[int]string // PR -> its pipeline comment
+	noPRs      bool           // Commit finds no PR
+	opened     []string       // "<head> -> <base>: <title> | <body>"
 	created    int
 	edited     int
 }
@@ -70,6 +72,14 @@ func (f *fakeGH) PutComment(_ string, pr int, id int64, body string) error {
 	return nil
 }
 
+func (f *fakeGH) CreatePR(_, head, base, title, body string) (PR, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.opened = append(f.opened, head+" -> "+base+": "+title+" | "+body)
+	f.noPRs = false
+	return PR{Number: 7, Title: title, State: "open", URL: "https://github.com/panyam/fake/pull/7"}, nil
+}
+
 func (f *fakeGH) Mode(repo string) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -109,6 +119,11 @@ func (f *fakeGH) Status(_, sha, context, state, desc string) error {
 }
 
 func (f *fakeGH) Commit(_, sha string) (CommitInfo, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.noPRs {
+		return CommitInfo{}, nil
+	}
 	return CommitInfo{
 		PRs:    []PR{{Number: 7, Title: "a change", State: "open", URL: "https://github.com/panyam/fake/pull/7"}},
 		Checks: []Check{{Name: "CodeQL", State: "success", URL: "https://github.com/panyam/fake/runs/1"}},

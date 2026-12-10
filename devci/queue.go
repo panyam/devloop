@@ -117,6 +117,8 @@ type GitHub interface {
 	PRs(repo string) ([]PRInfo, error)
 	// Releases returns the repo's newest GitHub Releases, newest first.
 	Releases(repo string) ([]ReleaseInfo, error)
+	// CreatePR opens a pull request from head into base.
+	CreatePR(repo, head, base, title, body string) (PR, error)
 	// FindComment returns the ID and body of the PR's comment that starts with marker, or 0.
 	FindComment(repo string, pr int, marker string) (int64, string, error)
 	// PutComment edits comment id on the PR, or creates one when id is 0.
@@ -265,6 +267,11 @@ func (q *Queue) Start(ctx context.Context) {
 	for _, j := range again {
 		q.land(ctx, j)
 	}
+	q.wg.Add(1)
+	go func() {
+		defer q.wg.Done()
+		q.backfillLinks()
+	}()
 }
 
 func (q *Queue) ctx() context.Context {

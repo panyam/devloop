@@ -67,6 +67,27 @@ func (q *Queue) Relink(id int) (Job, bool) {
 	return q.Job(id)
 }
 
+// backfillLinks links finished runs that never were, such as runs from before the daemon linked
+// runs, newest first. It runs in the background from Start, one run at a time.
+func (q *Queue) backfillLinks() {
+	for _, j := range q.Jobs() {
+		if !j.Done() || !j.Linked.IsZero() {
+			continue
+		}
+		q.mu.Lock()
+		var p *Job
+		for _, x := range q.jobs {
+			if x.ID == j.ID {
+				p = x
+			}
+		}
+		q.mu.Unlock()
+		if p != nil {
+			q.link(p)
+		}
+	}
+}
+
 // tagsAt lists the clone's tags at sha. A release pushes its tags after the commit, so a run on a
 // release commit usually finds them by the time it ends.
 func tagsAt(dir, sha string) []string {
