@@ -11,12 +11,12 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"text/tabwriter"
 	"time"
 
 	"github.com/panyam/devloop/dagbump"
+	"github.com/panyam/devloop/dagbump/graphview"
 	"github.com/spf13/cobra"
 )
 
@@ -389,93 +389,6 @@ then replace the repo's make tag / tag-push / bump-root with dagbump release.`,
 	return c
 }
 
-// ---- views ----
-
-type unitView struct {
-	Name       string           `json:"name"`
-	Project    string           `json:"project"`
-	Path       string           `json:"path"`
-	Remote     string           `json:"remote"`
-	Kind       string           `json:"kind"`
-	Versioning string           `json:"versioning"`
-	Config     bool             `json:"has_config"`
-	Version    string           `json:"version"`
-	Modules    []string         `json:"tagged_modules"`
-	Npm        []string         `json:"npm_packages"`
-	NpmTools   []string         `json:"npm_tools,omitempty"`
-	Unreleased []dagbump.Commit `json:"unreleased"`
-	Lagging    []edgeView       `json:"lagging"`
-	DependsOn  []string         `json:"depends_on"`
-	Warnings   []string         `json:"warnings"`
-	Error      string           `json:"error,omitempty"`
-	Presets    []string         `json:"presets,omitempty"`
-}
-
-type edgeView struct {
-	To         string `json:"to"`
-	Kind       string `json:"kind"`
-	Module     string `json:"module"`
-	In         string `json:"in"`
-	Required   string `json:"required"`
-	Latest     string `json:"latest"`
-	Lagging    bool   `json:"lagging"`
-	Propagates bool   `json:"propagates"`
-}
-
-func viewEdge(e *dagbump.Edge) edgeView {
-	in := e.FromDir
-	switch e.Kind {
-	case "go":
-		in = filepath.Join(e.FromDir, "go.mod")
-	case "npm":
-		in = filepath.Join(e.FromDir, "package.json")
-	}
-	return edgeView{To: e.To.Name, Kind: e.Kind, Module: e.Module, In: in, Required: e.Required,
-		Latest: e.Latest, Lagging: e.Lagging, Propagates: e.Propagates}
-}
-
-func viewUnit(g *dagbump.Graph, u *dagbump.Unit) unitView {
-	p := u.Project
-	v := unitView{Name: u.Name, Project: p.Name, Path: dagbump.CompactPath(p.Dir), Remote: p.Remote, Kind: u.Kind(),
-		Versioning: "lockstep", Config: p.HasConfig, Version: u.Version, Unreleased: u.Unreleased,
-		Warnings: p.Warnings, DependsOn: g.DependsOn(u)}
-	if !u.Lockstep() {
-		v.Versioning = "changed"
-	}
-	for _, m := range u.Modules {
-		v.Modules = append(v.Modules, dot(m.Dir))
-	}
-	for _, n := range u.PublicNpm() {
-		v.Npm = append(v.Npm, n.Name)
-	}
-	if p.LoadErr != nil {
-		v.Error = p.LoadErr.Error()
-	}
-	if p.Config != nil {
-		for _, ps := range p.Config.Presets() {
-			v.Presets = append(v.Presets, dagbump.CompactPath(ps.Path))
-		}
-	}
-	v.Lagging = []edgeView{}
-	for _, e := range g.LaggingDeps(u, false) {
-		v.Lagging = append(v.Lagging, viewEdge(e))
-	}
-	v.Warnings = append([]string{}, v.Warnings...)
-	v.Unreleased = append([]dagbump.Commit{}, v.Unreleased...)
-	v.DependsOn = append([]string{}, v.DependsOn...)
-	for _, n := range u.Npm {
-		v.NpmTools = append(v.NpmTools, fmt.Sprintf("%s: %s (%s)", filepath.Join(n.Dir, "package.json"), n.Manager, n.ManagerFrom))
-	}
-	return v
-}
-
-func dot(d string) string {
-	if d == "" {
-		return "."
-	}
-	return d
-}
-
 func dash(s string) string {
 	if s == "" {
 		return "-"
@@ -569,27 +482,19 @@ Use - for stdout, and --open to open the file once written.`,
 			if err != nil {
 				return err
 			}
-			var views []unitView
-			for _, u := range g.Units {
-				views = append(views, viewUnit(g, u))
-			}
-			for _, p := range g.NotLoaded() {
-				views = append(views, unitView{Name: p.Name, Project: p.Name, Path: dagbump.CompactPath(p.Dir), Remote: p.Remote,
-					Config: p.HasConfig, Error: p.LoadErr.Error()})
-			}
-			sort.Slice(views, func(i, j int) bool { return views[i].Name < views[j].Name })
+			views := graphview.Views(g)
 			if htmlOut != "" || svgOut != "" {
-				byName := map[string]unitView{}
+				byName := map[string]graphview.UnitView{}
 				for _, v := range views {
 					byName[v.Name] = v
 				}
-				l, err := layoutGraph(g, byName)
+				l, err := graphview.NewLayout(g, byName)
 				if err != nil {
 					return err
 				}
 				if svgOut != "" {
 					if err := writeOutput(svgOut, open, func(w io.Writer) error {
-						_, err := io.WriteString(w, renderSVG(l, true))
+						_, err := io.WriteString(w, graphview.RenderSVG(l, true))
 						return err
 					}); err != nil {
 						return err
@@ -597,7 +502,7 @@ Use - for stdout, and --open to open the file once written.`,
 				}
 				if htmlOut != "" {
 					return writeOutput(htmlOut, open, func(w io.Writer) error {
-						return renderHTML(w, l, views, dagbump.CompactPath(manifestPath))
+						return graphview.RenderHTML(w, l, views, dagbump.CompactPath(manifestPath))
 					})
 				}
 				return nil
@@ -672,11 +577,11 @@ func graphCmd() *cobra.Command {
 				return err
 			}
 			if jsonOut {
-				var out [][]unitView
+				var out [][]graphview.UnitView
 				for _, w := range waves {
-					var row []unitView
+					var row []graphview.UnitView
 					for _, u := range w {
-						row = append(row, viewUnit(g, u))
+						row = append(row, graphview.ViewUnit(g, u))
 					}
 					out = append(out, row)
 				}
@@ -703,21 +608,21 @@ func graphCmd() *cobra.Command {
 // ---- plan / context ----
 
 type planNodeView struct {
-	Wave       int              `json:"wave"`
-	Unit       string           `json:"unit"`
-	Project    string           `json:"project"`
-	Path       string           `json:"path"`
-	Kind       string           `json:"kind"`
-	Versioning string           `json:"versioning"`
-	Config     bool             `json:"has_config"`
-	Seed       bool             `json:"seed"`
-	Action     string           `json:"action"`
-	Version    string           `json:"version"`
-	Reasons    []string         `json:"reasons"`
-	Updates    []edgeView       `json:"updates"`
-	Unreleased []dagbump.Commit `json:"unreleased"`
-	Warnings   []string         `json:"warnings"`
-	Held       bool             `json:"held,omitempty"`
+	Wave       int                  `json:"wave"`
+	Unit       string               `json:"unit"`
+	Project    string               `json:"project"`
+	Path       string               `json:"path"`
+	Kind       string               `json:"kind"`
+	Versioning string               `json:"versioning"`
+	Config     bool                 `json:"has_config"`
+	Seed       bool                 `json:"seed"`
+	Action     string               `json:"action"`
+	Version    string               `json:"version"`
+	Reasons    []string             `json:"reasons"`
+	Updates    []graphview.EdgeView `json:"updates"`
+	Unreleased []dagbump.Commit     `json:"unreleased"`
+	Warnings   []string             `json:"warnings"`
+	Held       bool                 `json:"held,omitempty"`
 }
 
 func planCmd() *cobra.Command {
@@ -832,7 +737,7 @@ dependency update. A plan carried from a --vuln plan scans again.`,
 					v.Versioning = "changed"
 				}
 				for _, e := range n.Updates {
-					v.Updates = append(v.Updates, viewEdge(e))
+					v.Updates = append(v.Updates, graphview.ViewEdge(e))
 				}
 				views = append(views, v)
 			}
@@ -1052,7 +957,7 @@ Without --dry-run or --yes it only checks the plan and prints the releases.`,
 
 // printUpdates prints one line per (module, from, to), counting the files
 // that share it.
-func printUpdates(updates []edgeView) {
+func printUpdates(updates []graphview.EdgeView) {
 	type key struct{ module, from, to string }
 	var order []key
 	files := map[key][]string{}
@@ -1072,7 +977,7 @@ func printUpdates(updates []edgeView) {
 	}
 }
 
-func latestOrPending(u edgeView) string {
+func latestOrPending(u graphview.EdgeView) string {
 	if u.Lagging {
 		return u.Latest
 	}
