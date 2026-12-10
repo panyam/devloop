@@ -376,8 +376,34 @@ func RenderSVG(l *Layout, standalone bool) string {
 //go:embed list.html.tmpl
 var listHTML string
 
+// RenderHTML writes the page dagbump list --html writes: the graph, a details panel and a table.
 func RenderHTML(w io.Writer, l *Layout, views []UnitView, manifest string) error {
-	data, err := json.Marshal(map[string]any{"units": views, "layout": l})
+	return RenderPage(w, Page{Title: "dagbump list", Layout: l, Units: views, Manifest: manifest})
+}
+
+// Page is what RenderPage draws. Data, Controls and Script let another server, such as devci's
+// /tree, add its own data and behaviour to the page.
+type Page struct {
+	Title    string
+	Layout   *Layout
+	Units    []UnitView
+	Manifest string
+	// Data adds keys to the page's DATA object, beside units and layout.
+	Data map[string]any
+	// Controls go in the header after the built-in filters.
+	Controls template.HTML
+	// Script runs after DATA and hooks are set and before the page builds its table, so it can
+	// register hooks (see list.html.tmpl).
+	Script template.HTML
+}
+
+// RenderPage writes p as a self-contained HTML page.
+func RenderPage(w io.Writer, p Page) error {
+	d := map[string]any{"units": p.Units, "layout": p.Layout}
+	for k, v := range p.Data {
+		d[k] = v
+	}
+	data, err := json.Marshal(d)
 	if err != nil {
 		return err
 	}
@@ -386,9 +412,12 @@ func RenderHTML(w io.Writer, l *Layout, views []UnitView, manifest string) error
 		return err
 	}
 	return t.Execute(w, map[string]any{
-		"SVG":      template.HTML(RenderSVG(l, false)),
+		"Title":    p.Title,
+		"SVG":      template.HTML(RenderSVG(p.Layout, false)),
 		"Data":     template.JS(data),
-		"Manifest": manifest,
+		"Manifest": p.Manifest,
+		"Controls": p.Controls,
+		"Script":   p.Script,
 	})
 }
 
