@@ -45,8 +45,7 @@ func Handler(q *Queue) http.Handler {
 			http.Error(w, "bad request: "+err.Error(), http.StatusBadRequest)
 			return
 		}
-		// The queue outlives the request, so the job doesn't take the request's context.
-		j, err := q.Enqueue(q.ctx(), req)
+		j, err := q.Enqueue(req)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return

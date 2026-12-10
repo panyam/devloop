@@ -116,12 +116,14 @@ func (f *fixture) queue(ctx context.Context, opts Options) *Queue {
 		f.t.Fatal(err)
 	}
 	q.Start(ctx)
+	// Tests cancel ctx on return. Wait then keeps a run from writing into a removed TempDir.
+	f.t.Cleanup(q.Wait)
 	return q
 }
 
 func (f *fixture) enqueue(q *Queue, sha, branch string) *Job {
 	f.t.Helper()
-	j, err := q.Enqueue(context.Background(), Request{Dir: f.clone, Repo: "panyam/fake", SHA: sha, Branch: branch, Runner: f.runner})
+	j, err := q.Enqueue(Request{Dir: f.clone, Repo: "panyam/fake", SHA: sha, Branch: branch, Runner: f.runner})
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -327,7 +329,7 @@ func TestRunnerMustBeLocalCI(t *testing.T) {
 		"a .. path":             filepath.Join(base, "sub", "..", "..", filepath.Base(filepath.Dir(outside)), "local-ci.sh"),
 		"a runner that is gone": filepath.Join(base, "nope", "local-ci.sh"),
 	} {
-		if _, err := q.Enqueue(ctx, Request{Dir: f.clone, Repo: "panyam/fake", SHA: sha, Runner: runner}); err == nil {
+		if _, err := q.Enqueue(Request{Dir: f.clone, Repo: "panyam/fake", SHA: sha, Runner: runner}); err == nil {
 			t.Errorf("%s: Enqueue took %s", name, runner)
 		}
 	}

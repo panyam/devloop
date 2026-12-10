@@ -166,12 +166,14 @@ func (q *Queue) ctx() context.Context {
 	return q.base
 }
 
-// Wait blocks until the workers stop, after ctx passed to Start is done.
+// Wait blocks until the workers and the jobs waiting for GitHub stop, after ctx passed to Start
+// is done.
 func (q *Queue) Wait() { q.wg.Wait() }
 
 // Enqueue adds a run for req. Unfinished runs of the same repo and branch are superseded,
 // unless the branch is the clone's default branch, where every merge commit needs a status.
-func (q *Queue) Enqueue(ctx context.Context, req Request) (*Job, error) {
+// The job runs under the context passed to Start, not the caller's, so it outlives a request.
+func (q *Queue) Enqueue(req Request) (*Job, error) {
 	if req.Dir == "" || req.Repo == "" || req.SHA == "" || req.Runner == "" {
 		return nil, errors.New("dir, repo, sha and runner are required")
 	}
@@ -202,7 +204,7 @@ func (q *Queue) Enqueue(ctx context.Context, req Request) (*Job, error) {
 	for _, o := range old {
 		q.post(o, "error", "superseded by "+short(req.SHA))
 	}
-	q.land(ctx, j)
+	q.land(q.ctx(), j)
 	return j, nil
 }
 
@@ -258,7 +260,9 @@ func (q *Queue) land(ctx context.Context, j *Job) {
 	q.mu.Lock()
 	q.cancel[j.ID] = cancel
 	q.mu.Unlock()
+	q.wg.Add(1)
 	go func() {
+		defer q.wg.Done()
 		deadline := time.Now().Add(q.opts.LandWait)
 		for !q.gh.HasCommit(j.Repo, j.SHA) {
 			if time.Now().After(deadline) {
