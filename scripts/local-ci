@@ -5,7 +5,7 @@
 # check-workflows.sh, parity.sh, install-hook.sh, unchecked.sh, minutes.sh, serve.sh or pr.sh (the .sh is optional). Bump `rev` to move this repo to a newer ci-actions.
 # LOCAL_CI_HOME=<a ci-actions checkout> runs that checkout instead, for testing local-ci itself.
 set -euo pipefail
-rev=4a02e50a0a1ebae172ca3f06f3788d31c1ea6c1c
+rev=c94304dfc7d249c1a40e60bcb3ab3ef84e3fd8fd
 
 cmd=${1:-}
 case "$cmd" in
