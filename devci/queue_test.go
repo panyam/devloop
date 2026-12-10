@@ -22,6 +22,9 @@ type fakeGH struct {
 	sarifs     []string          // "<sha12> <ref> <file>"
 	prs        []PRInfo
 	releases   []ReleaseInfo
+	comments   map[int]string // PR -> its pipeline comment
+	created    int
+	edited     int
 }
 
 func (f *fakeGH) UploadSARIF(_, sha, ref, path string) error {
@@ -41,6 +44,30 @@ func (f *fakeGH) Releases(repo string) ([]ReleaseInfo, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]ReleaseInfo(nil), f.releases...), nil
+}
+
+func (f *fakeGH) FindComment(_ string, pr int, marker string) (int64, string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if c, ok := f.comments[pr]; ok && strings.HasPrefix(c, marker) {
+		return int64(pr), c, nil
+	}
+	return 0, "", nil
+}
+
+func (f *fakeGH) PutComment(_ string, pr int, id int64, body string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.comments == nil {
+		f.comments = map[int]string{}
+	}
+	if id == 0 {
+		f.created++
+	} else {
+		f.edited++
+	}
+	f.comments[pr] = body
+	return nil
 }
 
 func (f *fakeGH) Mode(repo string) (string, error) {

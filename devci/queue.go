@@ -117,6 +117,10 @@ type GitHub interface {
 	PRs(repo string) ([]PRInfo, error)
 	// Releases returns the repo's newest GitHub Releases, newest first.
 	Releases(repo string) ([]ReleaseInfo, error)
+	// FindComment returns the ID and body of the PR's comment that starts with marker, or 0.
+	FindComment(repo string, pr int, marker string) (int64, string, error)
+	// PutComment edits comment id on the PR, or creates one when id is 0.
+	PutComment(repo string, pr int, id int64, body string) error
 }
 
 // PRInfo is a pull request as the pipeline sees it.
@@ -164,19 +168,20 @@ type Options struct {
 
 // Queue holds the jobs and runs them.
 type Queue struct {
-	opts   Options
-	gh     GitHub
-	ready  chan *Job
-	heavy  chan *Job // heavy jobs, one at a time, so light runs never wait behind them
-	mu     sync.Mutex
-	jobs   []*Job
-	nextID int
-	cancel map[int]context.CancelFunc // running and waiting jobs
-	wg     sync.WaitGroup
-	base   context.Context // Start's, which jobs enqueued over HTTP run under
-	watch  watchState
-	app    *App
-	pipes  pipelineCache
+	opts     Options
+	gh       GitHub
+	ready    chan *Job
+	heavy    chan *Job // heavy jobs, one at a time, so light runs never wait behind them
+	mu       sync.Mutex
+	jobs     []*Job
+	nextID   int
+	cancel   map[int]context.CancelFunc // running and waiting jobs
+	wg       sync.WaitGroup
+	base     context.Context // Start's, which jobs enqueued over HTTP run under
+	watch    watchState
+	app      *App
+	pipes    pipelineCache
+	comments commentState
 }
 
 // App returns the GitHub App runs post check runs as, or nil.

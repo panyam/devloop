@@ -84,6 +84,9 @@ func (q *Queue) Scan() []Watched {
 	q.watch.mu.Lock()
 	q.watch.last, q.watch.at = out, time.Now()
 	q.watch.mu.Unlock()
+	for _, w := range out {
+		q.updateComments(w.Repo)
+	}
 	return out
 }
 

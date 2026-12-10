@@ -213,3 +213,42 @@ func (GH) Releases(repo string) ([]ReleaseInfo, error) {
 	}
 	return out, nil
 }
+
+// FindComment pages through the PR's comments for the one that starts with marker.
+func (GH) FindComment(repo string, pr int, marker string) (int64, string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "gh", "api", "--paginate", fmt.Sprintf("repos/%s/issues/%d/comments?per_page=100", repo, pr),
+		"--jq", `.[] | select(.body | startswith("`+marker+`")) | {id, body}`).Output()
+	if err != nil {
+		return 0, "", fmt.Errorf("reading #%d's comments: %w", pr, err)
+	}
+	line, _, _ := strings.Cut(strings.TrimSpace(string(out)), "\n")
+	if line == "" {
+		return 0, "", nil
+	}
+	var c struct {
+		ID   int64  `json:"id"`
+		Body string `json:"body"`
+	}
+	if err := json.Unmarshal([]byte(line), &c); err != nil {
+		return 0, "", err
+	}
+	return c.ID, c.Body, nil
+}
+
+// PutComment edits the comment, or creates one on the PR when id is 0.
+func (GH) PutComment(repo string, pr int, id int64, body string) error {
+	path, method := fmt.Sprintf("repos/%s/issues/%d/comments", repo, pr), "POST"
+	if id != 0 {
+		path, method = fmt.Sprintf("repos/%s/issues/comments/%d", repo, id), "PATCH"
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "gh", "api", "-X", method, path, "-F", "body=@-")
+	cmd.Stdin = strings.NewReader(body)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
