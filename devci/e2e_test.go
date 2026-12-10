@@ -1,4 +1,4 @@
-package serve
+package devci
 
 import (
 	"context"
@@ -23,7 +23,7 @@ func TestHookToRun(t *testing.T) {
 	f := newFixture(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	here, err := filepath.Abs("..")
+	here, err := filepath.Abs(filepath.Join("testdata", "hook"))
 	if err != nil {
 		t.Fatal(err)
 	}

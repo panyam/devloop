@@ -20,7 +20,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/panyam/ci-actions/local-ci/serve"
+	"github.com/panyam/devloop/devci"
 )
 
 func main() {
@@ -55,11 +55,11 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	// A GitHub App saved by the setup page makes each run post a check run too.
-	app, err := serve.LoadApp(filepath.Join(*root, "app"))
+	app, err := devci.LoadApp(filepath.Join(*root, "app"))
 	if err != nil {
 		log.Fatalf("local-ci-serve: reading the GitHub App: %v", err)
 	}
-	q, err := serve.New(serve.Options{Root: *root, Workers: *workers, RunnerRoots: runnerRoots, Keep: *keep, App: app, URL: *url}, serve.GH{})
+	q, err := devci.New(devci.Options{Root: *root, Workers: *workers, RunnerRoots: runnerRoots, Keep: *keep, App: app, URL: *url}, devci.GH{})
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -67,7 +67,7 @@ func main() {
 	if *watchEvery > 0 {
 		q.Watch(ctx, *watchEvery)
 	}
-	srv := &http.Server{Addr: *addr, Handler: serve.Handler(q), ReadHeaderTimeout: 10 * time.Second}
+	srv := &http.Server{Addr: *addr, Handler: devci.Handler(q), ReadHeaderTimeout: 10 * time.Second}
 	go func() {
 		<-ctx.Done()
 		shut, cancel := context.WithTimeout(context.Background(), 5*time.Second)

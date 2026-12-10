@@ -1,4 +1,4 @@
-package serve
+package devci
 
 import (
 	"strings"
@@ -95,9 +95,5 @@ func tagsAt(dir, sha string) []string {
 	if err != nil {
 		return nil
 	}
-	tags := []string{}
-	for _, t := range strings.Fields(out) {
-		tags = append(tags, t)
-	}
-	return tags
+	return append([]string{}, strings.Fields(out)...)
 }

@@ -1,4 +1,4 @@
-package serve
+package devci
 
 import (
 	"context"
@@ -24,9 +24,9 @@ func TestRelease(t *testing.T) {
 	run(t, f.clone, "git", "merge", "-q", "--no-ff", "feature", "-m", "Merge pull request #5 from panyam/feature", "-m", "Add a feature")
 	f.commit("main", map[string]string{"b": "1"})
 	run(t, f.clone, "git", "commit", "-q", "--amend", "-m", "Tidy the docs (#6)")
-	rel := f.commit("main", map[string]string{"VERSION": "1.1.0"})
+	f.commit("main", map[string]string{"VERSION": "1.1.0"})
 	run(t, f.clone, "git", "commit", "-q", "--amend", "-m", "Release v1.1.0")
-	rel = run(t, f.clone, "git", "rev-parse", "HEAD")
+	rel := run(t, f.clone, "git", "rev-parse", "HEAD")
 	run(t, f.clone, "git", "tag", "v1.1.0")
 	run(t, f.clone, "git", "tag", "sub/v1.1.0")
 

@@ -2,7 +2,7 @@
 // it a pushed commit and returns. The queue waits for GitHub to have the commit, posts a pending
 // ci/local status, and runs the hook's own local-ci.sh in a detached worktree of the clone that
 // pushed. local-ci.sh posts the final status, the report and the PR comment as it does inline.
-package serve
+package devci
 
 import (
 	"context"

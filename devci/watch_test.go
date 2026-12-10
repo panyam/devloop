@@ -1,4 +1,4 @@
-package serve
+package devci
 
 import (
 	"context"
@@ -54,10 +54,10 @@ func TestMainJobRunsThePinnedScript(t *testing.T) {
 		t.Errorf("pinned script saw %q", got)
 	}
 
-	bare := f.commit("other", map[string]string{"code": "0"})
+	f.commit("other", map[string]string{"code": "0"})
 	run(t, f.clone, "git", "rm", "-q", "scripts/local-ci")
 	run(t, f.clone, "git", "commit", "-qm", "drop the pin")
-	bare = run(t, f.clone, "git", "rev-parse", "HEAD")
+	bare := run(t, f.clone, "git", "rev-parse", "HEAD")
 	if got := waitFor(t, q, q.add(Request{Dir: f.clone, Repo: "panyam/fake", SHA: bare, Branch: "other", Kind: KindMain}).ID, Errored); !strings.Contains(got.Err, "has no scripts/local-ci") {
 		t.Errorf("Err = %q", got.Err)
 	}

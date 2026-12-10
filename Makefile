@@ -9,6 +9,12 @@ install-dagbump:
 install-forgemirror:
 	go install ./cmd/forgemirror
 
+# TestHookToRun runs ci-actions's hook scripts from devci/testdata/hook. This copies them again.
+CI_ACTIONS ?= ../ci-actions
+refresh-devci-hook:
+	for f in pre-push local-ci.sh minutes.sh unchecked.sh; do cp $(CI_ACTIONS)/local-ci/$$f devci/testdata/hook/$$f; done
+	@echo "copied from $$(git -C $(CI_ACTIONS) rev-parse --short HEAD): update devci/testdata/hook/README.md"
+
 buf:
 	buf generate
 

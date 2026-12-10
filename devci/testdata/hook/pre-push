@@ -1,0 +1,100 @@
+#!/usr/bin/env bash
+# A pre-push hook (panyam/ci-actions#24). With CI_MODE=local, it runs local-ci.sh on the commit
+# being pushed, and stops the push when it fails. A branch with no `make ci` target fails with a
+# message to merge the default branch (#30). Otherwise it runs the repo's `make prepush` when
+# the Makefile has one, for checks the repo always runs locally. A push that runs no code goes
+# through: deleting a branch, a tag, a pr-assets or pr-assets/* screenshot branch, or ci-reports
+# (#33).
+#
+# In local mode, when local-ci-serve answers at $LOCAL_CI_SERVE (default http://127.0.0.1:7317), the
+# hook hands it each pushed commit and the push goes through at once. The daemon runs local-ci.sh
+# in a worktree and posts ci/local (#39). LOCAL_CI_SERVE=off always runs inline.
+#
+# CI_MODE comes from the environment if set, else from the repo's CI_MODE variable on GitHub, else
+# it's github. When the repo's CI_AUTO variable is 1, minutes.sh decides first, and the hook sets or
+# deletes CI_MODE to match (#34). `git push --no-verify` skips the hook. `scripts/local-ci install-hook` installs it.
+set -euo pipefail
+# git exports GIT_DIR and friends to hooks. A make target that runs git in another repo, such as a
+# dependency's clone, would then act on this repo instead. A hook runs at the top of the work
+# tree, so git finds this repo without them.
+# shellcheck disable=SC2046
+unset $(git rev-parse --local-env-vars)
+here=$(cd "$(dirname "$0")" && pwd)
+root=$(git rev-parse --show-toplevel)
+
+zero=0000000000000000000000000000000000000000
+shas=() branches=()
+while read -r local_ref local_sha _remote_ref _remote_sha; do
+  case "$local_ref" in refs/tags/* | refs/heads/pr-assets | refs/heads/pr-assets/* | refs/heads/ci-reports) continue ;; esac
+  [ "$local_sha" = "$zero" ] && continue
+  shas+=("$local_sha")
+  branches+=("${local_ref#refs/heads/}")
+done
+[ ${#shas[@]} -gt 0 ] || exit 0
+
+url=$(git remote get-url origin 2>/dev/null || true)
+repo=$(sed -E 's#^(https?://[^/]+/|git@[^:]+:|ssh://git@[^/]+/)##; s#\.git$##' <<<"$url")
+mode=${CI_MODE:-}
+if [ -z "$mode" ]; then
+  vars=$(gh api "repos/$repo/actions/variables?per_page=100" -q '.variables[] | "\(.name)=\(.value)"' 2>/dev/null) || vars=""
+  mode=$(sed -n 's/^CI_MODE=//p' <<<"$vars")
+  mode=${mode:-github}
+  if grep -qx 'CI_AUTO=1' <<<"$vars"; then
+    want=$("$here/minutes.sh" --quiet "$repo") || want=$mode
+    if [ "$want" != "$mode" ]; then
+      if [ "$want" = local ]; then
+        gh variable set CI_MODE --body local -R "$repo" >/dev/null 2>&1 && moved=1 || moved=0
+      else
+        gh variable delete CI_MODE -R "$repo" >/dev/null 2>&1 && moved=1 || moved=0
+      fi
+      # Without admin on the repo the variable can't change. Running locally is still safe then,
+      # but going back to github would leave the jobs skipped and nothing running CI.
+      if [ "$moved" = 1 ]; then
+        echo "local-ci: auto mode moved $repo from $mode to $want. \`scripts/local-ci minutes\` says why."
+        mode=$want
+      elif [ "$want" = local ]; then
+        echo "local-ci: auto mode wants local, but couldn't set $repo's CI_MODE (it needs admin). This push runs CI locally." >&2
+        mode=local
+      else
+        echo "local-ci: auto mode wants github, but couldn't delete $repo's CI_MODE (it needs admin). This push stays local." >&2
+      fi
+    fi
+  fi
+fi
+
+if [ "$mode" = local ]; then
+  # make -q runs no recipes, and exits 2 when there's no rule for the target. A branch cut before
+  # the repo moved onto local-ci has no `make ci`, and would otherwise fail with make's own error.
+  set +e
+  make -C "$root" -q ci >/dev/null 2>&1
+  rc=$?
+  set -e
+  if [ "$rc" = 2 ]; then
+    echo "local-ci: this branch has no \`make ci\`. It predates the repo's move to local-ci. Merge the default branch into it, then push again." >&2
+    exit 1
+  fi
+  serve=${LOCAL_CI_SERVE:-http://127.0.0.1:7317}
+  if [ "$serve" != off ] && curl -fsS --max-time 1 "$serve/health" >/dev/null 2>&1; then
+    queued=""
+    for i in "${!shas[@]}"; do
+      sha=${shas[$i]}
+      case " $queued " in *" $sha "*) continue ;; esac
+      body=$(jq -n --arg dir "$root" --arg repo "$repo" --arg sha "$sha" --arg branch "${branches[$i]}" \
+        --arg runner "$here/local-ci.sh" '{dir: $dir, repo: $repo, sha: $sha, branch: $branch, runner: $runner}')
+      if ! id=$(curl -fsS --max-time 5 -H 'Content-Type: application/json' -d "$body" "$serve/enqueue" | jq -r .id); then
+        echo "local-ci: local-ci-serve didn't take ${sha:0:12}. Running it here instead." >&2
+        "$here/local-ci.sh" --sha "$sha" || exit 1
+        continue
+      fi
+      echo "local-ci: queued ${sha:0:12} on local-ci-serve: $serve/runs/$id"
+      queued="$queued $sha"
+    done
+    exit 0
+  fi
+  [ "$serve" = off ] || echo "local-ci: local-ci-serve isn't running, so make ci runs here. \`scripts/local-ci serve install\` starts it."
+  for sha in $(printf '%s\n' "${shas[@]}" | sort -u); do
+    "$here/local-ci.sh" --sha "$sha" || exit 1
+  done
+elif make -C "$root" -n prepush >/dev/null 2>&1; then
+  make -C "$root" prepush
+fi
