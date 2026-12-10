@@ -31,6 +31,13 @@ func (f *fakeGH) Status(_, sha, state, desc string) error {
 	return nil
 }
 
+func (f *fakeGH) Commit(_, sha string) (CommitInfo, error) {
+	return CommitInfo{
+		PRs:    []PR{{Number: 7, Title: "a change", State: "open", URL: "https://github.com/panyam/fake/pull/7"}},
+		Checks: []Check{{Name: "CodeQL", State: "success", URL: "https://github.com/panyam/fake/runs/1"}},
+	}, nil
+}
+
 func (f *fakeGH) land(sha string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -183,6 +190,39 @@ func TestRunPasses(t *testing.T) {
 	}
 	if steps := Steps(j); len(steps) != 1 || steps[0].Log != "build.log" {
 		t.Errorf("Steps = %+v, want build with its log", steps)
+	}
+	j = waitLinked(t, q, j.ID)
+	if len(j.PRs) != 1 || j.PRs[0].Number != 7 || len(j.Checks) != 1 || j.Checks[0].Name != "CodeQL" {
+		t.Errorf("links = %+v %+v, want PR 7 and CodeQL", j.PRs, j.Checks)
+	}
+}
+
+// waitLinked waits for the link a finished run makes after it ends.
+func waitLinked(t *testing.T, q *Queue, id int) Job {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		j, _ := q.Job(id)
+		if !j.Linked.IsZero() && j.Linked.After(j.Finished) {
+			return j
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("job %d never linked after it finished", id)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestTagsAt(t *testing.T) {
+	f := newFixture(t)
+	sha := f.commit("main", map[string]string{"code": "0"})
+	run(t, f.clone, "git", "tag", "v1.2.3")
+	run(t, f.clone, "git", "tag", "sub/v1.2.3")
+	if got := tagsAt(f.clone, sha); strings.Join(got, " ") != "sub/v1.2.3 v1.2.3" {
+		t.Errorf("tagsAt = %v", got)
+	}
+	if got := tagsAt(f.clone, run(t, f.clone, "git", "rev-parse", "HEAD~1")); len(got) != 0 {
+		t.Errorf("tagsAt on an untagged commit = %v", got)
 	}
 }
 

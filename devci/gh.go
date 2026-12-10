@@ -1,9 +1,12 @@
 package serve
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
 	"os/exec"
 	"strings"
+	"time"
 )
 
 // GH is GitHub through the gh CLI, logged in as whoever runs the daemon.
@@ -25,4 +28,70 @@ func (GH) Status(repo, sha, state, description string) error {
 		return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(out)))
 	}
 	return nil
+}
+
+// Commit reads the PRs that contain sha, its check runs, and its statuses other than ci/local.
+func (GH) Commit(repo, sha string) (CommitInfo, error) {
+	var info CommitInfo
+	var prs []struct {
+		Number   int    `json:"number"`
+		Title    string `json:"title"`
+		State    string `json:"state"`
+		MergedAt string `json:"merged_at"`
+		URL      string `json:"html_url"`
+	}
+	if err := ghJSON(&prs, "repos/"+repo+"/commits/"+sha+"/pulls"); err != nil {
+		return info, err
+	}
+	for _, p := range prs {
+		state := p.State
+		if p.MergedAt != "" {
+			state = "merged"
+		}
+		info.PRs = append(info.PRs, PR{Number: p.Number, Title: p.Title, State: state, URL: p.URL})
+	}
+	var runs struct {
+		CheckRuns []struct {
+			Name       string `json:"name"`
+			Status     string `json:"status"`
+			Conclusion string `json:"conclusion"`
+			URL        string `json:"html_url"`
+		} `json:"check_runs"`
+	}
+	if err := ghJSON(&runs, "repos/"+repo+"/commits/"+sha+"/check-runs?per_page=100"); err != nil {
+		return info, err
+	}
+	for _, r := range runs.CheckRuns {
+		state := r.Status
+		if r.Status == "completed" {
+			state = r.Conclusion
+		}
+		info.Checks = append(info.Checks, Check{Name: r.Name, State: state, URL: r.URL})
+	}
+	var status struct {
+		Statuses []struct {
+			Context string `json:"context"`
+			State   string `json:"state"`
+			URL     string `json:"target_url"`
+		} `json:"statuses"`
+	}
+	if err := ghJSON(&status, "repos/"+repo+"/commits/"+sha+"/status"); err != nil {
+		return info, err
+	}
+	for _, st := range status.Statuses {
+		if st.Context != Context {
+			info.Checks = append(info.Checks, Check{Name: st.Context, State: st.State, URL: st.URL})
+		}
+	}
+	return info, nil
+}
+
+func ghJSON(v any, path string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "gh", "api", path).Output()
+	if err != nil {
+		return fmt.Errorf("gh api %s: %w", path, err)
+	}
+	return json.Unmarshal(out, v)
 }
