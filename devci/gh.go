@@ -1,9 +1,13 @@
 package serve
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"os"
 	"os/exec"
 	"strings"
 	"time"
@@ -138,4 +142,26 @@ func (GH) Mode(repo string) (string, error) {
 		return "", err
 	}
 	return v.Value, nil
+}
+
+// UploadSARIF gzips and base64-encodes a SARIF file, as code scanning wants it, and posts it with
+// gh, whose token needs the repo or security_events scope.
+func (GH) UploadSARIF(repo, sha, ref, path string) error {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	var gz bytes.Buffer
+	zw := gzip.NewWriter(&gz)
+	zw.Write(raw)
+	zw.Close()
+	body, _ := json.Marshal(map[string]string{"commit_sha": sha, "ref": ref, "sarif": base64.StdEncoding.EncodeToString(gz.Bytes())})
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "gh", "api", "-X", "POST", "repos/"+repo+"/code-scanning/sarifs", "--input", "-")
+	cmd.Stdin = bytes.NewReader(body)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(out)))
+	}
+	return nil
 }

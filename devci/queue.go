@@ -87,6 +87,9 @@ type Job struct {
 	// CheckRun is the job's check run on GitHub, when an App is set (see startCheck).
 	CheckRun int64  `json:"check_run,omitempty"`
 	CheckErr string `json:"check_err,omitempty"`
+	// SARIF lists the code-scanning results a heavy job uploaded (see uploadSARIF).
+	SARIF    []string `json:"sarif,omitempty"`
+	SARIFErr string   `json:"sarif_err,omitempty"`
 }
 
 // Done reports whether the job has finished, one way or another.
@@ -108,6 +111,8 @@ type GitHub interface {
 	Dispatch(repo, workflow, ref string) error
 	// Mode returns the repo's CI_MODE variable, empty when it's unset.
 	Mode(repo string) (string, error)
+	// UploadSARIF sends a SARIF file to code scanning for sha on ref.
+	UploadSARIF(repo, sha, ref, path string) error
 }
 
 // Options configure a Queue. Zero values take the defaults.
@@ -404,6 +409,10 @@ func (q *Queue) run(ctx context.Context, j *Job) {
 
 	state, msg := q.execute(jctx, j)
 	stopped := jctx.Err() != nil
+	if !stopped && j.Kind == KindHeavy {
+		// Before finish, so a heavy run counts as done once its results are uploaded.
+		q.uploadSARIF(j)
+	}
 	switch {
 	case stopped:
 		// Superseded, or the daemon is stopping. A stopping daemon leaves the job running in

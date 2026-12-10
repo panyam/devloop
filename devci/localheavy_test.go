@@ -9,7 +9,7 @@ import (
 
 // heavyPinned records its arguments and the variables that keep a heavy run off the light run's
 // PR comment and report, then sleeps for the commit's heavy-sleep file.
-const heavyPinned = "#!/bin/sh\necho \"pinned $* comment=$LOCAL_CI_NO_COMMENT report=$LOCAL_CI_NO_REPORT\" >>\"$PINNED_LOG\"\n[ -f heavy-sleep ] && sleep \"$(cat heavy-sleep)\"\nexit \"$(cat code)\"\n"
+const heavyPinned = "#!/bin/sh\necho \"pinned $* comment=$LOCAL_CI_NO_COMMENT report=$LOCAL_CI_NO_REPORT\" >>\"$PINNED_LOG\"\n[ -f sarif ] && mkdir -p \"$LOCAL_CI_ARTIFACTS/codeql\" && echo '{}' >\"$LOCAL_CI_ARTIFACTS/codeql/go.sarif\"\n[ -f heavy-sleep ] && sleep \"$(cat heavy-sleep)\"\nexit \"$(cat code)\"\n"
 
 func TestRunHeavyHere(t *testing.T) {
 	f := newFixture(t)
@@ -71,4 +71,26 @@ func TestHeavyLaneRunsOneAtATime(t *testing.T) {
 		t.Errorf("the light run waited for the heavy lane (heavy is %s)", j.State)
 	}
 	waitFor(t, q, hb.ID, Passed)
+}
+
+func TestHeavyUploadsSARIF(t *testing.T) {
+	f := newFixture(t)
+	t.Setenv("PINNED_LOG", t.TempDir()+"/pinned.log")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	q := f.queue(ctx, Options{})
+	sha := f.commit("main", map[string]string{"code": "0", "sarif": "", "scripts/local-ci": heavyPinned, "Makefile": "ci-heavy:\n\t@true\n"})
+	light := waitFor(t, q, f.enqueue(q, sha, "main").ID, Passed)
+	h, _ := q.RunHeavyHere(light.ID)
+	waitFor(t, q, h.ID, Passed)
+	got, _ := q.Job(h.ID)
+	if strings.Join(got.SARIF, ",") != "codeql/go.sarif" || got.SARIFErr != "" {
+		t.Errorf("SARIF = %v, err %q", got.SARIF, got.SARIFErr)
+	}
+	if strings.Join(f.gh.sarifs, ",") != short(sha)+" refs/heads/main go.sarif" {
+		t.Errorf("uploads = %v", f.gh.sarifs)
+	}
+	if light, _ := q.Job(light.ID); light.SARIF != nil {
+		t.Error("a light run uploaded SARIF")
+	}
 }

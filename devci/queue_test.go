@@ -19,6 +19,14 @@ type fakeGH struct {
 	heads      map[string]string // branch -> its commit on GitHub
 	dispatched []string          // "<workflow> <ref>"
 	modes      map[string]string // repo -> CI_MODE
+	sarifs     []string          // "<sha12> <ref> <file>"
+}
+
+func (f *fakeGH) UploadSARIF(_, sha, ref, path string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.sarifs = append(f.sarifs, short(sha)+" "+ref+" "+filepath.Base(path))
+	return nil
 }
 
 func (f *fakeGH) Mode(repo string) (string, error) {
