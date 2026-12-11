@@ -579,8 +579,14 @@ A repo in local CI mode can tag each green merge and run the heavy release check
 
 ```make
 tag-next:
-	dagbump release --next-patch --no-github-release
+	go run github.com/panyam/devloop/cmd/dagbump@v0.8.1 release --next-patch --no-github-release --allow-lagging --branch $(LOCAL_CI_BRANCH)
 ```
+
+`go run` with a version pins dagbump, so an old install on the machine can't break the target.
+devci runs `make tag-next` in a worktree detached at the green commit, with `LOCAL_CI_BRANCH`
+set. `--branch` lets a HEAD detached at `origin/<branch>` release as if on that branch, and
+refuses any other detached HEAD. `--allow-lagging` tags what main tested, with the dependency
+versions it pins; a cascade catches dependents up separately.
 
 1. `release --next-patch` releases the next patch version. When nothing is unreleased since the
    last tag, it prints `nothing to tag` and exits 0. A version tag at HEAD leaves nothing

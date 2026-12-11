@@ -295,6 +295,9 @@ func (p *Project) load() error {
 	}
 	p.Branch, _ = git(p.Dir, "branch", "--show-current")
 	p.DefaultBranch = defaultBranch(p.Dir)
+	if p.Branch == "" && p.Spec != nil && p.Spec.DetachedAs != "" {
+		p.Branch = p.detachedAs()
+	}
 	status, err := git(p.Dir, "status", "--porcelain", "--untracked-files=no")
 	if err != nil {
 		return err
@@ -724,4 +727,18 @@ func defaultBranch(dir string) string {
 		}
 	}
 	return "main"
+}
+
+// detachedAs returns Spec.DetachedAs when the detached HEAD is that branch's head on origin, as
+// the clone last fetched it, and "" otherwise.
+func (p *Project) detachedAs() string {
+	b := p.Spec.DetachedAs
+	head, err := git(p.Dir, "rev-parse", "HEAD")
+	if err != nil {
+		return ""
+	}
+	if remote, err := git(p.Dir, "rev-parse", "refs/remotes/origin/"+b); err != nil || remote != head {
+		return ""
+	}
+	return b
 }

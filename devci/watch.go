@@ -79,6 +79,10 @@ func (q *Queue) Scan() []Watched {
 			q.skip(req, fmt.Sprintf("version commit; its parent passed in run #%d", parent.ID))
 			continue
 		}
+		if base, ok := q.releaseOnly(w.Repo, w.Dir, head, w.Branch); ok {
+			q.skip(req, releaseOnlyWhy(base))
+			continue
+		}
 		q.add(req)
 	}
 	q.watch.mu.Lock()
@@ -182,6 +186,42 @@ func (q *Queue) versionCommitOf(w Watched, head string) (Job, bool) {
 		}
 	}
 	return Job{}, false
+}
+
+// releaseOnly returns the passed run that sha builds on, when every commit since that run is a
+// "release: " commit on the default branch. make tag-next pushes those: dagbump's version commit,
+// and for a repo with in-repo replaces, a second commit that restores them. They change only
+// versions, so they need no run of their own. It looks back at most 5 commits.
+func (q *Queue) releaseOnly(repo, dir, sha, branch string) (Job, bool) {
+	if branch == "" || branch != defaultBranch(dir) {
+		return Job{}, false
+	}
+	passed := map[string]Job{}
+	for _, j := range q.Jobs() {
+		if j.Repo == repo && j.State == Passed && j.Kind != KindHeavy {
+			passed[j.SHA] = j
+		}
+	}
+	c := sha
+	for i := 0; i < 5; i++ {
+		subject, err := git(dir, "log", "-1", "--format=%s", c)
+		if err != nil || !strings.HasPrefix(strings.TrimSpace(subject), "release: ") {
+			return Job{}, false
+		}
+		parent, err := git(dir, "rev-parse", c+"^")
+		if err != nil {
+			return Job{}, false
+		}
+		c = strings.TrimSpace(parent)
+		if j, ok := passed[c]; ok {
+			return j, true
+		}
+	}
+	return Job{}, false
+}
+
+func releaseOnlyWhy(base Job) string {
+	return fmt.Sprintf("release commit; run #%d passed the commit it builds on", base.ID)
 }
 
 // skip records a job that won't run, and posts ci/local as passed with the reason.

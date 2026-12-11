@@ -401,6 +401,17 @@ func (q *Queue) land(ctx context.Context, j *Job) {
 			case <-time.After(q.opts.Poll):
 			}
 		}
+		// make tag-next's push reaches here through the pre-push hook, before the watcher sees it.
+		if j.Kind != KindHeavy {
+			if base, ok := q.releaseOnly(j.Repo, j.Dir, j.SHA, j.Branch); ok {
+				why := releaseOnlyWhy(base)
+				q.finish(j, Skipped, why)
+				q.post(j, "success", why)
+				q.finishCheck(j)
+				q.link(j)
+				return
+			}
+		}
 		if !q.setState(j, Waiting, Queued) {
 			return
 		}
