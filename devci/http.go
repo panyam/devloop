@@ -278,6 +278,10 @@ func Handler(q *Queue) http.Handler {
 			return
 		}
 		defer root.Close()
+		if name, ok := strings.CutSuffix(r.PathValue("path"), ".log"); ok && r.Header.Get("Accept") == "text/event-stream" {
+			followStep(q, j.ID, root, name, w, r)
+			return
+		}
 		if strings.HasSuffix(r.PathValue("path"), ".log") {
 			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		}
@@ -289,7 +293,13 @@ func Handler(q *Queue) http.Handler {
 			return
 		}
 		if r.Header.Get("Accept") == "text/event-stream" {
-			followLog(q, j.ID, w, r)
+			follow(w, r, func() (*os.File, error) {
+				j, _ := q.Job(j.ID)
+				return os.Open(j.Log)
+			}, func() (bool, string) {
+				j, _ := q.Job(j.ID)
+				return j.Done(), j.State
+			})
 			return
 		}
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
@@ -442,9 +452,24 @@ func jobFor(q *Queue, w http.ResponseWriter, r *http.Request) (Job, bool) {
 	return j, ok
 }
 
-// followLog sends the log line by line as server-sent events, then a "done" event once the job
-// has finished and every line is sent.
-func followLog(q *Queue, id int, w http.ResponseWriter, r *http.Request) {
+// followStep follows a step's log, <name>.log in the run's artifacts, until the run log has the
+// step's result line or the run ends. The done event's data is passed or failed.
+func followStep(q *Queue, id int, root *os.Root, name string, w http.ResponseWriter, r *http.Request) {
+	follow(w, r, func() (*os.File, error) { return root.Open(name + ".log") }, func() (bool, string) {
+		j, _ := q.Job(id)
+		for _, s := range Steps(j) {
+			if s.Name == name && !s.Running {
+				return true, map[bool]string{true: Passed, false: Failed}[s.Passed]
+			}
+		}
+		return j.Done(), j.State
+	})
+}
+
+// follow sends a file line by line as server-sent events, then a "done" event with finished's
+// data once finished reports true and every line is sent. It opens the file again each poll
+// until open succeeds, since a queued run has no log yet.
+func follow(w http.ResponseWriter, r *http.Request, open func() (*os.File, error), finished func() (bool, string)) {
 	fl, ok := w.(http.Flusher)
 	if !ok {
 		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
@@ -461,10 +486,9 @@ func followLog(q *Queue, id int, w http.ResponseWriter, r *http.Request) {
 	var rd *bufio.Reader
 	var partial string
 	for {
-		j, _ := q.Job(id)
-		done := j.Done()
+		done, data := finished()
 		if f == nil {
-			if f, _ = os.Open(j.Log); f != nil {
+			if f, _ = open(); f != nil {
 				rd = bufio.NewReader(f)
 			}
 		}
@@ -481,7 +505,7 @@ func followLog(q *Queue, id int, w http.ResponseWriter, r *http.Request) {
 			if partial != "" {
 				fmt.Fprintf(w, "data: %s\n\n", partial)
 			}
-			fmt.Fprintf(w, "event: done\ndata: %s\n\n", j.State)
+			fmt.Fprintf(w, "event: done\ndata: %s\n\n", data)
 			fl.Flush()
 			return
 		}
