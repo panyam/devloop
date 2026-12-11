@@ -69,7 +69,9 @@ type Commit struct {
 
 // Project is a manifest entry loaded from its clone.
 type Project struct {
-	Spec          *ProjectSpec
+	Spec *ProjectSpec
+	// detached is set when HEAD is detached at origin/<Spec.DetachedAs> (see branchRef).
+	detached      bool
 	Name          string
 	Dir           string
 	Remote        string
@@ -297,6 +299,7 @@ func (p *Project) load() error {
 	p.DefaultBranch = defaultBranch(p.Dir)
 	if p.Branch == "" && p.Spec != nil && p.Spec.DetachedAs != "" {
 		p.Branch = p.detachedAs()
+		p.detached = p.Branch != ""
 	}
 	status, err := git(p.Dir, "status", "--porcelain", "--untracked-files=no")
 	if err != nil {
@@ -485,10 +488,7 @@ func (p *Project) baseTag(u *Unit) string {
 }
 
 func (p *Project) logSince(base string, pathspec []string) ([]Commit, error) {
-	ref := p.DefaultBranch
-	if _, err := git(p.Dir, "rev-parse", "-q", "--verify", "refs/heads/"+ref); err != nil {
-		ref = "HEAD"
-	}
+	ref := p.branchRef()
 	args := append([]string{"log", "--format=%h%x09%s", base + ".." + ref, "--"}, pathspec...)
 	for _, g := range p.ignorePaths {
 		args = append(args, ":(top,exclude,glob)"+g)
@@ -727,6 +727,19 @@ func defaultBranch(dir string) string {
 		}
 	}
 	return "main"
+}
+
+// branchRef is the ref that holds the default branch's commits: the local branch, or HEAD when
+// there is none, or when HEAD is detached at origin's head (Spec.DetachedAs). A runner's worktree
+// shares refs with a clone whose local branch can lag origin.
+func (p *Project) branchRef() string {
+	if p.detached {
+		return "HEAD"
+	}
+	if _, err := git(p.Dir, "rev-parse", "-q", "--verify", "refs/heads/"+p.DefaultBranch); err != nil {
+		return "HEAD"
+	}
+	return p.DefaultBranch
 }
 
 // detachedAs returns Spec.DetachedAs when the detached HEAD is that branch's head on origin, as

@@ -316,3 +316,30 @@ func TestPublishAddsTheChangelogEntry(t *testing.T) {
 		}
 	})
 }
+
+// devci's tag worktree shares refs with a clone whose local main can lag origin. A release from
+// the detached HEAD counts what HEAD has, not the clone's main.
+func TestDetachedReleaseCountsFromHead(t *testing.T) {
+	f := newPRFixture(t)
+	_, _, err := f.releaseWith(t, ReleaseOptions{NextPatch: true, NoForgeRelease: true})
+	must(t, err)
+	commitFile(t, f.dir, "g.go", "fix: after v0.1.1")
+	sh(t, f.dir, "git push -q origin main && git reset -q --hard v0.1.1")
+	wt := filepath.Join(t.TempDir(), "wt")
+	sh(t, f.dir, "git worktree add -q --detach "+wt+" origin/main")
+
+	m := &Manifest{path: f.m.path, IgnoreCommits: defaultIgnoreCommits, Projects: []*ProjectSpec{{Name: "base", Path: wt, DetachedAs: "main"}}}
+	g, err := BuildGraph(m)
+	must(t, err)
+	u, err := g.Get("base")
+	must(t, err)
+	u.Project.Remote = "github.com/acme/base"
+	if len(u.Unreleased) != 1 || u.Unreleased[0].Subject != "fix: after v0.1.1" {
+		t.Fatalf("unreleased = %+v, want the commit after v0.1.1", u.Unreleased)
+	}
+	rp, err := g.Release(u, &Runner{Out: &bytes.Buffer{}}, ReleaseOptions{NextPatch: true, NoForgeRelease: true})
+	must(t, err)
+	if rp == nil || rp.Version != "v0.1.2" {
+		t.Fatalf("plan = %+v, want v0.1.2", rp)
+	}
+}
