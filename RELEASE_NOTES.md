@@ -1,5 +1,14 @@
 # Devloop Release Notes
 
+## [v0.8.4] - 2026-12-10
+
+## Merged
+
+- #108 dagbump: a release from a detached HEAD counts the commits HEAD has
+- #107 dagbump publish adds the version's changelog entry
+- #106 devci: tag-next's result sees a tag on the green commit itself
+- #104 make tag-next: tag the next patch after each green merge
+
 ## [v0.8.2] - 2026-12-10
 
 A patch release for devci's `make tag-next`, after the first real runs in massrelay and oneauth.
