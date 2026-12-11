@@ -136,7 +136,17 @@ func TestWatchSkipsAVersionCommit(t *testing.T) {
 	}
 }
 
-func TestWatchSkipsAGoneWorktree(t *testing.T) {
+// ownClone returns devci's clone of repo, which its first run makes.
+func ownClone(t *testing.T, q *Queue, repo string) string {
+	t.Helper()
+	c, ok := q.cloneOf(repo)
+	if !ok {
+		t.Fatalf("%s isn't onboarded", repo)
+	}
+	return c.Dir
+}
+
+func TestWatchUsesItsOwnClone(t *testing.T) {
 	f := newFixture(t)
 	t.Setenv("PINNED_LOG", t.TempDir()+"/pinned.log")
 	ctx, cancel := context.WithCancel(context.Background())
@@ -156,9 +166,17 @@ func TestWatchSkipsAGoneWorktree(t *testing.T) {
 	waitFor(t, q, j.ID, Passed)
 	run(t, f.clone, "git", "worktree", "remove", "--force", wt)
 
-	pushMain(t, f, map[string]string{"code": "0", "scripts/local-ci": pinned})
-	if w := q.Scan(); len(w) != 1 || w[0].Dir != f.clone {
-		t.Errorf("Scan = %+v, want the clone from the older job", w)
+	// Then the clone it pushed from is deleted too, as a scratch clone is.
+	head := pushMain(t, f, map[string]string{"code": "0", "scripts/local-ci": pinned})
+	if err := os.RemoveAll(f.clone); err != nil {
+		t.Fatal(err)
+	}
+	if w := q.Scan(); len(w) != 1 || w[0].Dir != ownClone(t, q, "panyam/fake") || w[0].Head != head {
+		t.Fatalf("Scan = %+v, want devci's clone at %s", w, short(head))
+	}
+	jobs := mainJobs(q)
+	if len(jobs) != 1 || waitFor(t, q, jobs[0].ID, Passed, Failed, Errored).State != Passed {
+		t.Errorf("main runs after the user's clone went = %+v", jobs)
 	}
 }
 
@@ -196,7 +214,7 @@ func TestScanSaysWhyARepoIsntWatched(t *testing.T) {
 	if r.Watched || r.ModeText() != "unset" || !strings.Contains(r.Why, "CI_MODE isn't set") || !strings.Contains(r.Why, "CI_MODE=local in the shell") {
 		t.Errorf("unset mode: %+v", r)
 	}
-	if r.Dir != f.clone || r.Branch != "main" || r.LastState != Passed {
+	if r.Dir != ownClone(t, q, "panyam/fake") || r.Branch != "main" || r.LastState != Passed {
 		t.Errorf("clone or last run: %+v", r)
 	}
 
@@ -235,7 +253,7 @@ func TestScanSaysWhyARepoIsntWatched(t *testing.T) {
 	gone := t.TempDir() + "/gone"
 	q.skip(Request{Dir: gone, Repo: "panyam/gone", SHA: pushMain(t, f, map[string]string{"n": "1"}), Kind: KindMain}, "test")
 	q.Scan()
-	if r := status(t, q, "panyam/gone"); r.Watched || r.Dir != "" || r.ModeText() != "" || !strings.Contains(r.Why, "no clone left") || !strings.Contains(r.Why, gone) {
+	if r := status(t, q, "panyam/gone"); r.Watched || r.Dir != "" || r.ModeText() != "" || !strings.Contains(r.Why, "devci has no clone of it yet") {
 		t.Errorf("no clone: %+v", r)
 	}
 	if repos, _ := q.Repos(); repos[0].Repo != "panyam/gone" {

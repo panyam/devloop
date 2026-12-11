@@ -10,6 +10,9 @@ endpoint or behaviour change. Issue numbers before the move (#39 to #56) are ci-
   The App's REST calls go to `App.API`, which tests point at `httptest`.
 - Job kinds: push (the hook's runner, allowlisted), main (the watcher's, runs the commit's
   `scripts/local-ci`) and heavy (`make ci-heavy`, own lane, posts `ci/local-heavy`).
+- Runs, the watcher, tag-next and releases use devci's own clone of each repo (`clones.go`,
+  #114), never the pushing folder after `cloneWith`. A run fetches its commit from the pushing
+  folder, but a tag made in `f.clone` reaches devci's clone only by a push and `q.refresh`.
 - A test that calls `f.queue` registers its context's cancel after it. Cleanups run last
   first, and the queue's `Wait` hangs until the cancel runs.
 - Tests build throwaway repos with a fake `local-ci.sh`. `TestHookToRun` pushes through the real
