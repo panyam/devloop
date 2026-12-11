@@ -231,3 +231,39 @@ func TestNpmPublishOTP(t *testing.T) {
 		}
 	}
 }
+
+// A tag-only release, as make tag-next runs from a CI worker with no npm login, leaves a direct
+// npm publish to dagbump publish, which checks the login and publishes.
+func TestTagOnlyReleaseLeavesNpmToPublish(t *testing.T) {
+	m, root, _, bin, log := npmFixture(t)
+	must(t, os.Remove(filepath.Join(bin, "whoami")))
+	g, err := BuildGraph(m)
+	must(t, err)
+	u, _ := g.Get("pkg")
+	out := &bytes.Buffer{}
+	rp, err := g.Release(u, &Runner{Out: out}, ReleaseOptions{NextPatch: true, NoForgeRelease: true})
+	if err != nil || rp == nil || rp.Version != "v0.1.1" {
+		t.Fatalf("tag-only release with no npm login: plan %+v, err %v\n%s", rp, err, out)
+	}
+	if got := gitOut(t, filepath.Join(root, "remotes", "pkg.git"), "tag", "-l", "v0.1.1"); got != "v0.1.1" {
+		t.Errorf("origin lacks v0.1.1: %q", got)
+	}
+	if l := readLog(t, log); strings.Contains(l, "npm whoami") || strings.Contains(l, "npm publish") {
+		t.Errorf("a tag-only release ran npm:\n%s", l)
+	}
+	if !strings.Contains(out.String(), "dagbump publish") {
+		t.Errorf("output doesn't say npm waits for dagbump publish:\n%s", out)
+	}
+
+	must(t, os.WriteFile(filepath.Join(bin, "whoami"), []byte("acme\n"), 0o644))
+	g, err = BuildGraph(m)
+	must(t, err)
+	u, _ = g.Get("pkg")
+	out.Reset()
+	if _, err := g.Publish(u, &Runner{Out: out}, ReleaseOptions{}); err != nil {
+		t.Fatalf("publish: %v\n%s", err, out)
+	}
+	if l := readLog(t, log); !strings.Contains(l, "npm whoami") || !strings.Contains(l, "npm publish") || !strings.Contains(l, "gh release create v0.1.1") {
+		t.Errorf("publish didn't check the login, publish to npm and create the release:\n%s", l)
+	}
+}
