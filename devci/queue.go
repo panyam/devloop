@@ -563,7 +563,11 @@ func (q *Queue) execute(ctx context.Context, j *Job) (state, msg string) {
 	// make starts children of its own. Kill the whole group, so a superseded run stops.
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM) }
 	cmd.WaitDelay = 10 * time.Second
+	stop := make(chan struct{})
+	stamped := stampSteps(j.Log, stop)
 	err = cmd.Run()
+	close(stop)
+	<-stamped
 
 	var ee *exec.ExitError
 	switch {

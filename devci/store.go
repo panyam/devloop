@@ -57,6 +57,7 @@ func (q *Queue) saveLocked() {
 	// A run that drops off takes its log and artifacts folder with it.
 	for _, j := range dropped {
 		os.Remove(j.Log)
+		os.Remove(timesPath(j.Log))
 		if j.Artifacts != "" {
 			os.RemoveAll(j.Artifacts)
 		}
