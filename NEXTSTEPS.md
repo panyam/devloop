@@ -5,27 +5,28 @@ Maintained by /checkpoint: one thread per branch, pruned when the branch merges.
 
 ## At a glance
 
-- #99 part 1 merged (PR 101): devci's run page has a step sidebar and a log pane per step, and
-  the daemon runs it. Next: part 2, which follows a running step's log from its `ci: <step>
-  start` line (all 11 local-ci repos print it), then part 3, the timeline.
-- devci, the local-ci daemon, moved here from panyam/ci-actions with its history (PR 95, v0.7.0).
-  /tree, dagbump's graph with each repo's CI, shipped in PR 97 (v0.8.0). Next for devci after
-  #99: #96 (SQLite history, state.json as the snapshot).
-- Repos still to move onto local-ci: mcpkit, chakra, jaala, then agni (parallel groups, Windows
-  on GitHub). #24 (this repo's move) looks done by PR 93; close it if nothing is left.
-- `make tag-next` isn't in any repo yet, so devci tags nothing after a pass. Each repo needs the
-  target, using `dagbump release --next-patch --no-github-release` (PR 92, in v0.7.0).
-- 2026-12-08 cascade leftovers, outside this repo: notation (its local-ci hook needs Docker),
-  thambura issue 216, the tsappkit-dock bump in notations, dirty clones diffpp, excaliframe and
-  lilbattle. declaire's plan unit stays `failed` until it's in `GOPRIVATE`.
+- No open branches or PRs. devci and dagbump run at v0.8.5 on this Mac.
+- #99 (devci run page): part 1 merged (PR 101). Next: part 2, following a running step's log
+  from its `ci: <step> start` line, then part 3, the timeline.
+- Tagging works end to end: 9 local-ci libraries run `make tag-next` pinned to `dagbump@v0.8.4`
+  (PRs 102, 105, 106, 108). `dagbump publish` makes the release and the changelog entry (PR
+  107); devloop v0.8.4 was the first. goapplib, tlex, servicekit, massrelay and templar publish
+  npm and goreleaser assets only on `release: published`.
+- devci's `TestTagNextAfterAPass` waits 10s for a tag result and failed once under load (run
+  142, passed on re-run). Worth a ticket if it fails again.
+- Repos still to move onto local-ci: mcpkit, chakra, jaala, then agni. #24 looks done by PR 93;
+  close it if nothing is left. Next for devci after #99: #96 (SQLite history).
+- 2026-12-08 cascade leftovers, outside this repo: notation (its hook needs Docker), thambura
+  issue 216, the tsappkit-dock bump in notations, dirty clones diffpp, excaliframe and lilbattle.
+  declaire's plan unit stays `failed` until it's in `GOPRIVATE`.
 - dagbump follow-ups: #79, #81, #82, #83, #84. Older P3: #61, #63, #67, #73, #94.
-- This run: merged PR 101 and restarted the daemon on it; dropped its thread line.
+- This run: merged PRs 102 and 104–109; dropped the "no repo has tag-next" line.
 
 ## Across threads
 
 - New work goes through a PR. 10 public local-ci repos, devloop included, require `ci/local` on
-  main, with admins exempt so `tag-next` and checkpoints can push. Auto-merge is off: a person
-  merges, or runs /automerge.
+  main, with admins exempt so `tag-next`, `dagbump publish` and checkpoints can push. Auto-merge
+  is off: a person merges, or runs /automerge.
 - The `/dagbump` skill (dotfiles, `shared/claude/skills/dagbump`) documents the CLI. Change it
   with any dagbump CLI change it depends on.
 - Remote branches besides main and `ci-reports` are merged, except `otel` (one commit from
