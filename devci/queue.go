@@ -1,7 +1,7 @@
 // Package serve runs local-ci in the background (panyam/ci-actions#39). The pre-push hook hands
 // it a pushed commit and returns. The queue waits for GitHub to have the commit, posts a pending
-// ci/local status, and runs the hook's own local-ci.sh in a detached worktree of the clone that
-// pushed. local-ci.sh posts the final status, the report and the PR comment as it does inline.
+// ci/local status, and runs the hook's own local-ci.sh in a detached worktree of devci's clone of
+// the repo. local-ci.sh posts the final status, the report and the PR comment as it does inline.
 package devci
 
 import (
@@ -186,6 +186,7 @@ type Queue struct {
 	app      *App
 	pipes    pipelineCache
 	comments commentState
+	clones   cloneStore
 }
 
 // App returns the GitHub App runs post check runs as, or nil.
@@ -239,6 +240,9 @@ func New(opts Options, gh GitHub) (*Queue, error) {
 	}
 	q := &Queue{opts: opts, gh: gh, ready: make(chan *Job, 1024), heavy: make(chan *Job, 1024), cancel: map[int]context.CancelFunc{}, app: opts.App}
 	if err := q.load(); err != nil {
+		return nil, err
+	}
+	if err := q.loadClones(); err != nil {
 		return nil, err
 	}
 	return q, nil
@@ -408,8 +412,10 @@ func (q *Queue) land(ctx context.Context, j *Job) {
 		}
 		// make tag-next's push reaches here through the pre-push hook, before the watcher sees it.
 		if j.Kind != KindHeavy {
-			// tag-next pushes from devci's own worktree, which is gone by now.
-			if base, ok := q.releaseOnly(j.Repo, q.cloneFor(j.Repo, j.Dir), j.SHA, j.Branch); ok {
+			// tag-next pushes from devci's own worktree, which is gone by now. A clone that can't
+			// get the commit fails the run in execute, which says why.
+			dir, _ := q.cloneWith(j)
+			if base, ok := q.releaseOnly(j.Repo, dir, j.SHA, j.Branch); ok {
 				why := releaseOnlyWhy(base)
 				q.finish(j, Skipped, why)
 				q.post(j, "success", why)
@@ -443,7 +449,7 @@ func (q *Queue) worker(ctx context.Context, jobs <-chan *Job) {
 	}
 }
 
-// run checks the commit out in a fresh worktree of the clone that pushed, and runs local-ci.sh
+// run checks the commit out in a fresh worktree of devci's clone of the repo, and runs local-ci.sh
 // there. local-ci.sh posts the final status. Exit 2 means it couldn't start, and posts nothing,
 // so the queue posts the error.
 func (q *Queue) run(ctx context.Context, j *Job) {
@@ -504,11 +510,10 @@ func (q *Queue) execute(ctx context.Context, j *Job) (state, msg string) {
 
 	wt := filepath.Join(q.opts.Root, "wt", strings.ReplaceAll(j.Repo, "/", "_"), fmt.Sprintf("%d-%s", j.ID, short(j.SHA)))
 	_ = os.RemoveAll(wt)
-	// A run queued before a restart may name a worktree that's gone since.
-	clone := q.cloneFor(j.Repo, j.Dir)
-	if clone == "" {
-		fmt.Fprintf(logf, "local-ci serve: %s has no clone here any more\n", j.Repo)
-		return Errored, j.Repo + " has no clone here any more"
+	clone, err := q.cloneWith(j)
+	if err != nil {
+		fmt.Fprintf(logf, "local-ci serve: %v\n", err)
+		return Errored, err.Error()
 	}
 	if out, err := git(clone, "worktree", "add", "-q", "--detach", wt, j.SHA); err != nil {
 		fmt.Fprintf(logf, "local-ci serve: couldn't add a worktree at %s: %s\n", j.SHA, out)

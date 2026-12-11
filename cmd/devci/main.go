@@ -6,17 +6,22 @@
 //	devci install   copies itself to ~/.cache/local-ci/serve/bin and starts at login (macOS)
 //	devci status    says whether it answers, and what it's running
 //	devci stop      stops it and removes the login item
+//	devci add [owner/name]     clones a repo for the daemon; with no name, the current folder's
+//	devci remove owner/name    forgets a repo and deletes the daemon's clone
+//	devci repos     lists the repos it has, and why each is or isn't watched
 //	devci serve [-addr 127.0.0.1:7317] [-workers 3] [-root ~/.cache/local-ci/serve] [-runner-root dir]...
 //
 // LOCAL_CI_SERVE is the URL install and status check (default http://127.0.0.1:7317).
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -25,6 +30,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"syscall"
 	"time"
 
@@ -33,7 +39,7 @@ import (
 	"github.com/panyam/devloop/devci/tree"
 )
 
-const usage = "usage: devci install|status|stop|serve [flags]"
+const usage = "usage: devci install|status|stop|add [owner/name]|remove owner/name|repos|serve [flags]"
 
 func main() {
 	if len(os.Args) < 2 {
@@ -58,6 +64,16 @@ func main() {
 		if runtime.GOOS == "darwin" {
 			err = agent(cache, root, url).Stop()
 		}
+	case "add":
+		err = add(url, os.Args[2:])
+	case "remove":
+		if len(os.Args) != 3 {
+			fmt.Fprintln(os.Stderr, usage)
+			os.Exit(2)
+		}
+		err = remove(url, os.Args[2])
+	case "repos":
+		err = repos(url)
 	default:
 		fmt.Fprintln(os.Stderr, usage)
 		os.Exit(2)
@@ -102,6 +118,80 @@ func install(cache, root, url string) error {
 		return nil
 	}
 	return agent(cache, root, url).Install()
+}
+
+// add asks the daemon to clone a repo. With no name it sends the current folder, whose origin
+// names the repo and whose objects the clone copies.
+func add(url string, args []string) error {
+	req := map[string]string{}
+	if len(args) > 1 {
+		return errors.New(usage)
+	}
+	if len(args) == 1 {
+		req["repo"] = args[0]
+	} else {
+		top, err := exec.Command("git", "rev-parse", "--show-toplevel").Output()
+		if err != nil {
+			return errors.New("not in a git repository; name the repo as owner/name")
+		}
+		origin, err := exec.Command("git", "remote", "get-url", "origin").Output()
+		if err != nil {
+			return errors.New("this repository has no origin")
+		}
+		req["repo"], req["dir"] = devci.RepoOf(string(origin)), strings.TrimSpace(string(top))
+	}
+	body, _ := json.Marshal(req)
+	c := http.Client{Timeout: 10 * time.Minute} // a first clone of a big repo takes a while
+	resp, err := c.Post(url+"/repos", "application/json", bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		msg, _ := io.ReadAll(resp.Body)
+		return errors.New(strings.TrimSpace(string(msg)))
+	}
+	var clone devci.Clone
+	json.NewDecoder(resp.Body).Decode(&clone)
+	fmt.Printf("devci: %s is cloned at %s\n", clone.Repo, clone.Dir)
+	return nil
+}
+
+func remove(url, repo string) error {
+	req, _ := http.NewRequest("DELETE", url+"/repos/"+repo, nil)
+	c := http.Client{Timeout: time.Minute}
+	resp, err := c.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent {
+		msg, _ := io.ReadAll(resp.Body)
+		return errors.New(strings.TrimSpace(string(msg)))
+	}
+	fmt.Printf("devci: removed %s\n", repo)
+	return nil
+}
+
+func repos(url string) error {
+	c := http.Client{Timeout: 5 * time.Second}
+	resp, err := c.Get(url + "/repos")
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	var list []devci.RepoStatus
+	if err := json.NewDecoder(resp.Body).Decode(&list); err != nil {
+		return err
+	}
+	for _, r := range list {
+		if r.Watched {
+			fmt.Printf("%s  watched, %s in %s\n", r.Repo, r.Branch, r.Dir)
+		} else {
+			fmt.Printf("%s  not watched: %s\n", r.Repo, r.Why)
+		}
+	}
+	return nil
 }
 
 func status(url string) error {

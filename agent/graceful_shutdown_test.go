@@ -149,9 +149,9 @@ rules:
 		assert.Equal(t, len(finalHeartbeatContent), len(veryFinalContent),
 			"Heartbeat file should stop growing after shutdown completes")
 
-		_, err = client.Get(serverURL)
-		assert.Error(t, err, "HTTP server should no longer be reachable")
-		assert.Contains(t, err.Error(), "connection refused")
+		// An exited process has closed its listeners. Its ports are free again, so another process
+		// may own them by now, and dialing them proves nothing.
+		assert.True(t, cmd.ProcessState != nil && cmd.ProcessState.Exited(), "devloop process should have exited")
 
 		t.Logf("Devloop process stdout:\n%s", stdout.String())
 		t.Logf("Devloop process stderr:\n%s", stderr.String())

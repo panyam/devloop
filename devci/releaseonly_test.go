@@ -32,6 +32,7 @@ func TestReleaseCommitsSkip(t *testing.T) {
 	run(t, f.clone, "git", "worktree", "add", "-q", "--detach", wt, head)
 	run(t, wt, "git", "commit", "-q", "--allow-empty", "-m", "release: v1.0.2")
 	again := run(t, wt, "git", "rev-parse", "HEAD")
+	run(t, wt, "git", "push", "-q", "origin", "HEAD:refs/heads/main")
 	f.gh.mu.Lock()
 	f.gh.missing[again] = true
 	f.gh.mu.Unlock()

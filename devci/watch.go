@@ -38,10 +38,10 @@ type Watched struct {
 	Head   string `json:"head,omitempty"`
 }
 
-// RepoStatus is what the last Scan found for one repo with a run here (#112).
+// RepoStatus is what the last Scan found for one repo with a run here or a clone (#112).
 type RepoStatus struct {
 	Repo      string    `json:"repo"`
-	Dir       string    `json:"dir,omitempty"`    // the clone the watcher uses, "" when none is left
+	Dir       string    `json:"dir,omitempty"`    // devci's clone, "" when the repo isn't onboarded
 	Branch    string    `json:"branch,omitempty"` // the clone's default branch
 	Mode      string    `json:"mode"`             // GitHub's CI_MODE, "" when unset or not read
 	LastRun   int       `json:"last_run"`
@@ -51,8 +51,7 @@ type RepoStatus struct {
 	Why       string    `json:"why,omitempty"` // why it isn't watched
 
 	modeRead bool
-	pushed   bool   // it has a run the pre-push hook sent
-	lastDir  string // the folder its newest run came from
+	pushed   bool // it has a run the pre-push hook sent
 }
 
 // ModeText is the CI_MODE to show: the value, "unset", or "" when the scan didn't read it.
@@ -71,6 +70,7 @@ func (q *Queue) Watch(ctx context.Context, every time.Duration) {
 	q.wg.Add(1)
 	go func() {
 		defer q.wg.Done()
+		q.adopt()
 		for {
 			q.Scan()
 			select {
@@ -89,7 +89,11 @@ func (q *Queue) Scan() []Watched {
 	for i := range repos {
 		r := &repos[i]
 		if r.Dir == "" {
-			r.Why = fmt.Sprintf("no clone left. Its newest run came from %s, and that folder is gone or isn't a clone.", r.lastDir)
+			r.Why = "devci has no clone of it yet. The next push with CI_MODE local makes one, and so does `devci add " + r.Repo + "`."
+			continue
+		}
+		if r.Branch == "" {
+			r.Why = fmt.Sprintf("devci's clone at %s is gone or has no origin/HEAD. The next run clones it again.", r.Dir)
 			continue
 		}
 		mode, err := q.mode(r.Repo)
@@ -102,19 +106,16 @@ func (q *Queue) Scan() []Watched {
 			r.Why = notLocalWhy(mode, r.pushed)
 			continue
 		}
-		// git ls-remote costs no API call; this runs for every watched repo every minute.
-		head, err := remoteHead(r.Dir, r.Branch)
+		// A fetch costs no API call; this runs for every watched repo every minute.
+		head, err := q.refresh(r.Repo, r.Dir, r.Branch)
 		if err != nil {
-			r.Why = fmt.Sprintf("couldn't read origin's %s: %v", r.Branch, err)
+			r.Why = fmt.Sprintf("couldn't fetch origin's %s: %v", r.Branch, err)
 			continue
 		}
 		r.Watched = true
 		w := Watched{Repo: r.Repo, Dir: r.Dir, Branch: r.Branch, Head: head}
 		out = append(out, w)
 		if q.hasJob(w.Repo, head) {
-			continue
-		}
-		if _, err := git(w.Dir, "fetch", "-q", "origin", w.Branch); err != nil {
 			continue
 		}
 		req := Request{Dir: w.Dir, Repo: w.Repo, SHA: head, Branch: w.Branch, Kind: KindMain}
@@ -162,58 +163,51 @@ func notLocalWhy(mode string, pushed bool) string {
 	return why
 }
 
-// known lists each repo with a job here, newest job first. Its clone is the newest job's folder
-// that still reads as a clone: a push from a worktree that's since been removed leaves a job
-// pointing at nothing.
+// known lists each repo with a run here, newest run first, then each onboarded repo with no run
+// here. Dir is devci's clone, "" when the repo isn't onboarded.
 func (q *Queue) known() []RepoStatus {
 	at := map[string]int{}
-	branches := map[string]string{} // folder -> its default branch, "" when it isn't a clone
 	var out []RepoStatus
 	for _, j := range q.Jobs() {
 		i, ok := at[j.Repo]
 		if !ok {
 			i = len(out)
 			at[j.Repo] = i
-			out = append(out, RepoStatus{Repo: j.Repo, LastRun: j.ID, LastState: j.State, LastAt: j.Enqueued, lastDir: j.Dir})
+			out = append(out, RepoStatus{Repo: j.Repo, LastRun: j.ID, LastState: j.State, LastAt: j.Enqueued})
 		}
-		r := &out[i]
-		r.pushed = r.pushed || j.Kind == KindPush
-		if r.Dir != "" {
-			continue
+		out[i].pushed = out[i].pushed || j.Kind == KindPush
+	}
+	for _, c := range q.Clones() {
+		i, ok := at[c.Repo]
+		if !ok {
+			i = len(out)
+			at[c.Repo] = i
+			out = append(out, RepoStatus{Repo: c.Repo})
 		}
-		b, seen := branches[j.Dir]
-		if !seen {
-			b = defaultBranch(j.Dir)
-			branches[j.Dir] = b
-		}
-		if b != "" {
-			r.Dir, r.Branch = j.Dir, b
-		}
+		out[i].Dir, out[i].Branch = c.Dir, defaultBranch(c.Dir)
 	}
 	return out
 }
 
-// candidates lists each repo with a job here and a clone, with its default branch.
+// candidates lists each onboarded repo whose clone has a default branch.
 func (q *Queue) candidates() []Watched {
 	var out []Watched
-	for _, r := range q.known() {
-		if r.Dir != "" {
-			out = append(out, Watched{Repo: r.Repo, Dir: r.Dir, Branch: r.Branch})
+	for _, c := range q.Clones() {
+		if b := defaultBranch(c.Dir); b != "" {
+			out = append(out, Watched{Repo: c.Repo, Dir: c.Dir, Branch: b})
 		}
 	}
 	return out
 }
 
-// cloneFor returns dir while it's still a clone, else another clone of repo here, else "". A
-// run pushed from a worktree keeps that worktree's path after it's removed.
+// cloneFor returns devci's clone of repo. A run from before #114, of a repo that isn't onboarded,
+// falls back to its own folder while that's still a clone.
 func (q *Queue) cloneFor(repo, dir string) string {
+	if c, ok := q.cloneOf(repo); ok {
+		return c.Dir
+	}
 	if defaultBranch(dir) != "" {
 		return dir
-	}
-	for _, w := range q.candidates() {
-		if w.Repo == repo {
-			return w.Dir
-		}
 	}
 	return ""
 }

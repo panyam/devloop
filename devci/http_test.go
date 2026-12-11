@@ -176,12 +176,12 @@ func TestHTTPRepos(t *testing.T) {
 	}
 
 	page := get("/")
-	for _, want := range []string{"Watching no repos yet. Open Repos below", `<details id="repos">`, "CI_MODE isn&#39;t set on GitHub", "no clone left", "keeps the newest 500 finished runs"} {
+	for _, want := range []string{"Watching no repos yet. Open Repos below", `<details id="repos">`, "CI_MODE isn&#39;t set on GitHub", "devci has no clone of it yet", "keeps the newest 500 finished runs"} {
 		if !strings.Contains(page, want) {
 			t.Errorf("/ lacks %q", want)
 		}
 	}
-	if page := get("/?repo=panyam/gone"); strings.Contains(page, "CI_MODE isn&#39;t set") || !strings.Contains(page, "no clone left") {
+	if page := get("/?repo=panyam/gone"); strings.Contains(page, "CI_MODE isn&#39;t set") || !strings.Contains(page, "devci has no clone of it yet") {
 		t.Error("?repo= didn't filter the Repos table")
 	}
 

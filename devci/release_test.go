@@ -29,6 +29,10 @@ func TestRelease(t *testing.T) {
 	rel := run(t, f.clone, "git", "rev-parse", "HEAD")
 	run(t, f.clone, "git", "tag", "v1.1.0")
 	run(t, f.clone, "git", "tag", "sub/v1.1.0")
+	run(t, f.clone, "git", "push", "-q", "--tags", "origin", "main")
+	if _, err := q.refresh("panyam/fake", ownClone(t, q, "panyam/fake"), "main"); err != nil {
+		t.Fatal(err)
+	}
 
 	r := q.Release(Job{Request: Request{Dir: f.clone, Repo: "panyam/fake", SHA: rel}})
 	if r == nil {

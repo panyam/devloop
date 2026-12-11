@@ -45,7 +45,7 @@ func TestRerun(t *testing.T) {
 		t.Error("a running run got re-run")
 	}
 
-	// The newest run came from a worktree that's gone; the rerun uses the clone.
+	// The newest run came from a worktree that's gone; the rerun uses devci's clone.
 	wt := t.TempDir() + "/wt"
 	wsha := f.commit("other", map[string]string{"code": "0"})
 	run(t, f.clone, "git", "worktree", "add", "-q", "--detach", wt, wsha)
@@ -56,8 +56,8 @@ func TestRerun(t *testing.T) {
 	waitFor(t, q, gone.ID, Passed)
 	run(t, f.clone, "git", "worktree", "remove", "--force", wt)
 	moved, err := q.Rerun(gone.ID)
-	if err != nil || moved.Dir != f.clone {
-		t.Fatalf("rerun of a gone worktree = %+v, %v; want it run in %s", moved, err, f.clone)
+	if own := ownClone(t, q, "panyam/fake"); err != nil || moved.Dir != own {
+		t.Fatalf("rerun of a gone worktree = %+v, %v; want it run in %s", moved, err, own)
 	}
 	waitFor(t, q, moved.ID, Passed)
 }

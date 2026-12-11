@@ -82,6 +82,35 @@ func Handler(q *Queue) http.Handler {
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(repos)
 	})
+	mux.HandleFunc("POST /repos", func(w http.ResponseWriter, r *http.Request) {
+		if !jsonBody(w, r) {
+			return
+		}
+		var req struct {
+			Repo string `json:"repo"`
+			Dir  string `json:"dir"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&req); err != nil {
+			http.Error(w, "bad request: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+		c, err := q.Onboard(req.Repo, req.Dir)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		go q.Scan()
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(c)
+	})
+	mux.HandleFunc("DELETE /repos/{owner}/{name}", func(w http.ResponseWriter, r *http.Request) {
+		if err := q.Offboard(r.PathValue("owner") + "/" + r.PathValue("name")); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		go q.Scan()
+		w.WriteHeader(http.StatusNoContent)
+	})
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		jobs, repo := q.Jobs(), r.URL.Query().Get("repo")
 		if repo != "" {
@@ -555,12 +584,12 @@ var listPage = template.Must(template.New("list").Funcs(funcs).Parse(`{{define "
 <p><a href="/pipeline{{if .Repo}}?repo={{.Repo}}{{end}}">Pipeline</a>: where each PR is, from light CI to release. <a href="/tree">Tree</a>: every repo in dagbump's graph, with what's unreleased, lagging and running.{{if .Repo}} <a href="/">All repos</a>{{end}}</p>
 <div id="watched">{{if .Watched}}<p class="watched">Watching {{range $i, $w := .Watched}}{{if $i}}, {{end}}<a href="/?repo={{$w.Repo}}">{{$w.Repo}}</a> <code>{{$w.Branch}}</code> at <code>{{short $w.Head}}</code>{{end}}. Checked {{ago .ScannedAt}}.</p>
 {{else}}<p class="watched">Watching no repos yet. Open Repos below to see why for each repo with a run here.</p>{{end}}</div>
-<details id="repos"><summary>Repos: {{len .Repos}} with runs here. The watcher runs merges on the default branch of each watched repo.</summary>
+<details id="repos"><summary>Repos: {{len .Repos}} onboarded or with runs here. The watcher runs merges on the default branch of each watched repo.</summary>
 {{if .Repos}}<table><thead><tr><th>Repo</th><th>CI_MODE</th><th>Clone</th><th>Default branch</th><th>Last run</th><th>Watched</th></tr></thead>
 <tbody>{{range .Repos}}<tr><td><a href="/?repo={{.Repo}}">{{.Repo}}</a></td><td>{{with .ModeText}}<code>{{.}}</code>{{end}}</td><td>{{if .Dir}}<code>{{.Dir}}</code>{{else}}none{{end}}</td><td>{{with .Branch}}<code>{{.}}</code>{{end}}</td>
-<td><a href="/runs/{{.LastRun}}">#{{.LastRun}}</a> <span class="pill {{.LastState}}">{{.LastState}}</span> {{since .LastAt}}</td><td>{{if .Watched}}<span class="passed">yes</span>{{else}}{{.Why}}{{end}}</td></tr>
+<td>{{if .LastRun}}<a href="/runs/{{.LastRun}}">#{{.LastRun}}</a> <span class="pill {{.LastState}}">{{.LastState}}</span> {{since .LastAt}}{{end}}</td><td>{{if .Watched}}<span class="passed">yes</span>{{else}}{{.Why}}{{end}}</td></tr>
 {{end}}</tbody></table>{{else}}<p class="watched">No repo has a run here yet, or the first scan hasn't finished. A push gets a run when the repo's CI_MODE is local and this daemon is up.</p>{{end}}
-<p class="watched">The daemon keeps the newest {{.Keep}} finished runs. A repo drops off this list once all its runs age out.</p></details>
+<p class="watched">The daemon keeps the newest {{.Keep}} finished runs. A repo that isn't onboarded drops off this list once all its runs age out.</p></details>
 <p><input id="filter" type="search" placeholder="Filter runs: repo, branch, commit, PR, tag, state…" autocomplete="off">
 <span id="chips"><button data-f="all">All</button><button data-f="pr">With PR</button><button data-f="nopr">No PR</button><button data-f="default">Default branch</button><button data-f="release">Releases</button></span>
 <span id="count"></span></p>
