@@ -60,7 +60,34 @@ if (hl) hl.onclick = async () => {
 const panes = {summary: document.getElementById("pane-summary"), output: document.getElementById("pane-output"), step: document.getElementById("pane-step")};
 const stepLog = document.getElementById("step-log"), logs = {};
 const navLinks = () => [...document.querySelectorAll("#side a[data-pane]")];
+// A running step's pane follows its log: lines arrive one event each and are added once per
+// frame. The page stays at the bottom while it was there.
+let following = null;
+const unfollow = () => { if (following) following.close(); following = null; };
+const atBottom = () => innerHeight + scrollY >= document.documentElement.scrollHeight - 8;
+const follow = (name, url) => {
+  const src = new EventSource(url), state = {};
+  let lines = [], queued = false;
+  following = src;
+  stepLog.innerHTML = "";
+  const flush = () => {
+    queued = false;
+    if (!lines.length || stepLog.dataset.step !== name) return;
+    const bottom = atBottom();
+    stepLog.insertAdjacentHTML("beforeend", logRows(lines.join("\n"), name, state));
+    lines = [];
+    if (bottom) scrollTo(0, document.documentElement.scrollHeight);
+  };
+  src.onmessage = e => { lines.push(e.data); if (!queued) { queued = true; requestAnimationFrame(flush); } };
+  src.addEventListener("done", () => {
+    src.close(); flush();
+    if (following === src) following = null;
+    delete logs[name];
+    if (!state.n) stepLog.innerHTML = '<p class="note">The log is empty.</p>';
+  });
+};
 const show = async hash => {
+  unfollow();
   const [name, line] = decodeURIComponent(hash.replace(/^#/, "")).split(":L");
   const link = navLinks().find(a => a.dataset.pane === "step" ? a.dataset.step === name : a.dataset.pane === name);
   const pane = link ? link.dataset.pane : "summary";
@@ -78,6 +105,7 @@ const show = async hash => {
   }
   raw.href = "/runs/" + RUN + "/files/" + file;
   stepLog.dataset.step = name;
+  if (link.classList.contains("running")) { follow(name, raw.href); return; }
   stepLog.innerHTML = '<p class="note">Loading…</p>';
   logs[name] = logs[name] || fetch(raw.href).then(r => r.ok ? r.text() : Promise.reject(r.statusText));
   try {
@@ -97,9 +125,11 @@ const show = async hash => {
   }
 };
 addEventListener("hashchange", () => show(location.hash));
-// With no hash, a failed run opens on its first failed step.
+// With no hash, a failed run opens on its first failed step, and a running run on its running step.
 const firstFailed = document.querySelector('#side a[data-pane="step"].failed');
-show(location.hash || (state.className === "failed" && firstFailed ? "#" + firstFailed.dataset.step : "#summary"));
+const firstRunning = () => document.querySelector('#side a[data-pane="step"].running');
+show(location.hash || (state.className === "failed" && firstFailed ? "#" + firstFailed.dataset.step :
+  !document.body.dataset.done && firstRunning() ? "#" + firstRunning().dataset.step : "#summary"));
 // While it runs, the step table follows /steps.
 if (!document.body.dataset.done) {
   const steps = document.getElementById("steps");
@@ -118,6 +148,10 @@ if (!document.body.dataset.done) {
       '<a href="#' + esc(s.name) + '" data-pane="step" data-step="' + esc(s.name) + '" data-log="' + esc(s.log || "") +
       '" data-details="' + esc(s.details || "") + '" class="' + result(s) + (s.name === current ? " on" : "") + '" title="' + esc(s.name) + '"><span class="mark">' +
       {running: "●", passed: "✓", failed: "✗"}[result(s)] + '</span><span class="nm">' + esc(s.name) + '</span><span class="dur">' + esc(s.duration || "") + "</span></a>").join("") : '<p class="none">No steps yet.</p>';
+    // With no hash, the page shows whichever step is running, so it moves on when a step ends.
+    const run = firstRunning();
+    if (!location.hash && run && stepLog.dataset.step !== run.dataset.step) show("#" + run.dataset.step);
+    else if (!location.hash && !panes.step.hidden) for (const a of nav.querySelectorAll("a")) a.classList.toggle("on", a.dataset.step === stepLog.dataset.step);
   }), 3000);
   es.addEventListener("done", () => clearInterval(poll));
 }
