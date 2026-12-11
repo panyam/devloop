@@ -268,3 +268,51 @@ func TestReleaseFromDetachedHead(t *testing.T) {
 		t.Errorf("a HEAD behind origin/main: preflight = %v", Preflight(u.Project, false))
 	}
 }
+
+// publish adds the version's changelog entry from the same notes as the release, in a
+// "release: notes for" commit, and leaves a version that has an entry alone.
+func TestPublishAddsTheChangelogEntry(t *testing.T) {
+	setup := func(t *testing.T) *prFixture {
+		f := newPRFixture(t)
+		sh(t, f.dir, `printf '# Changelog\n\n## [v0.1.0] - 2026-01-01\n\nFirst.\n' > CHANGELOG.md && git add CHANGELOG.md && git commit -q -m "docs: changelog" && git push -q origin main`)
+		f.set(t, "releases", "v0.1.0")
+		_, _, err := f.releaseWith(t, ReleaseOptions{NextPatch: true, NoForgeRelease: true})
+		must(t, err)
+		sh(t, f.dir, `git checkout -q -b feat && echo x > feat.go && git add feat.go && git commit -q -m "feat: inner" &&
+			git checkout -q main && git merge -q --no-ff feat -m "Merge pull request #12 from acme/feat" -m "Add foo"`)
+		_, _, err = f.releaseWith(t, ReleaseOptions{NextPatch: true, NoForgeRelease: true})
+		must(t, err)
+		return f
+	}
+
+	t.Run("adds it", func(t *testing.T) {
+		f := setup(t)
+		out, err := f.publish(t, "")
+		must(t, err)
+		if got := gitOut(t, f.bare, "log", "-1", "--format=%s", "main"); got != "release: notes for v0.1.2" {
+			t.Fatalf("origin main is %q, want the notes commit; output:\n%s", got, out)
+		}
+		changelog := gitOut(t, f.bare, "show", "main:CHANGELOG.md")
+		entry := changelog[strings.Index(changelog, "## [v0.1.2]"):]
+		if !strings.HasPrefix(changelog, "# Changelog\n\n## [v0.1.2] - ") || !strings.Contains(entry, "- #12 Add foo") || !strings.Contains(changelog, "## [v0.1.0]") {
+			t.Errorf("CHANGELOG.md on origin:\n%s", changelog)
+		}
+		if f.calls(t, "release create v0.1.2 --verify-tag") != 1 {
+			t.Errorf("gh calls:\n%s", readText(t, f.log))
+		}
+	})
+
+	t.Run("leaves an entry alone", func(t *testing.T) {
+		f := setup(t)
+		sh(t, f.dir, `printf '# Changelog\n\n## [v0.1.2] - 2026-02-02\n\nWritten by hand.\n\n## [v0.1.0] - 2026-01-01\n\nFirst.\n' > CHANGELOG.md && git commit -q -am "docs: v0.1.2 notes" && git push -q origin main`)
+		before := gitOut(t, f.bare, "rev-parse", "main")
+		out, err := f.publish(t, "")
+		must(t, err)
+		if after := gitOut(t, f.bare, "rev-parse", "main"); after != before {
+			t.Errorf("publish pushed %s over an existing entry; output:\n%s", after, out)
+		}
+		if f.calls(t, "release create v0.1.2 --verify-tag") != 1 {
+			t.Errorf("gh calls:\n%s", readText(t, f.log))
+		}
+	})
+}
