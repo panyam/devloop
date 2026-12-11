@@ -19,6 +19,7 @@ type fakeGH struct {
 	heads      map[string]string // branch -> its commit on GitHub
 	dispatched []string          // "<workflow> <ref>"
 	modes      map[string]string // repo -> CI_MODE
+	modeErr    error             // Mode fails with it when set
 	sarifs     []string          // "<sha12> <ref> <file>"
 	prs        []PRInfo
 	releases   []ReleaseInfo
@@ -83,6 +84,9 @@ func (f *fakeGH) CreatePR(_, head, base, title, body string) (PR, error) {
 func (f *fakeGH) Mode(repo string) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.modeErr != nil {
+		return "", f.modeErr
+	}
 	return f.modes[repo], nil
 }
 

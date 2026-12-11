@@ -20,11 +20,13 @@ type watchState struct {
 	mu    sync.Mutex
 	modes map[string]watchedMode // repo -> its CI_MODE, and when it was read
 	last  []Watched              // what the last Scan checked
+	repos []RepoStatus           // every repo the last Scan looked at
 	at    time.Time
 }
 
 type watchedMode struct {
 	mode string
+	err  error // set when GitHub never answered, so the next read waits modeEvery too
 	at   time.Time
 }
 
@@ -34,6 +36,31 @@ type Watched struct {
 	Dir    string `json:"dir"`
 	Branch string `json:"branch"`
 	Head   string `json:"head,omitempty"`
+}
+
+// RepoStatus is what the last Scan found for one repo with a run here (#112).
+type RepoStatus struct {
+	Repo      string    `json:"repo"`
+	Dir       string    `json:"dir,omitempty"`    // the clone the watcher uses, "" when none is left
+	Branch    string    `json:"branch,omitempty"` // the clone's default branch
+	Mode      string    `json:"mode"`             // GitHub's CI_MODE, "" when unset or not read
+	LastRun   int       `json:"last_run"`
+	LastState string    `json:"last_state"`
+	LastAt    time.Time `json:"last_at"`
+	Watched   bool      `json:"watched"`
+	Why       string    `json:"why,omitempty"` // why it isn't watched
+
+	modeRead bool
+	pushed   bool   // it has a run the pre-push hook sent
+	lastDir  string // the folder its newest run came from
+}
+
+// ModeText is the CI_MODE to show: the value, "unset", or "" when the scan didn't read it.
+func (r RepoStatus) ModeText() string {
+	if r.Mode != "" || !r.modeRead {
+		return r.Mode
+	}
+	return "unset"
 }
 
 // Watch checks each watched repo's default branch every interval until ctx is done. A head with
@@ -58,16 +85,31 @@ func (q *Queue) Watch(ctx context.Context, every time.Duration) {
 // Scan checks every watched repo once, and returns what it checked.
 func (q *Queue) Scan() []Watched {
 	var out []Watched
-	for _, w := range q.candidates() {
-		if !q.isLocal(w.Repo) {
+	repos := q.known()
+	for i := range repos {
+		r := &repos[i]
+		if r.Dir == "" {
+			r.Why = fmt.Sprintf("no clone left. Its newest run came from %s, and that folder is gone or isn't a clone.", r.lastDir)
+			continue
+		}
+		mode, err := q.mode(r.Repo)
+		r.Mode, r.modeRead = mode, err == nil
+		if err != nil {
+			r.Why = "couldn't read CI_MODE: " + err.Error()
+			continue
+		}
+		if mode != "local" {
+			r.Why = notLocalWhy(mode, r.pushed)
 			continue
 		}
 		// git ls-remote costs no API call; this runs for every watched repo every minute.
-		head, err := remoteHead(w.Dir, w.Branch)
-		if err != nil || head == "" {
+		head, err := remoteHead(r.Dir, r.Branch)
+		if err != nil {
+			r.Why = fmt.Sprintf("couldn't read origin's %s: %v", r.Branch, err)
 			continue
 		}
-		w.Head = head
+		r.Watched = true
+		w := Watched{Repo: r.Repo, Dir: r.Dir, Branch: r.Branch, Head: head}
 		out = append(out, w)
 		if q.hasJob(w.Repo, head) {
 			continue
@@ -87,7 +129,7 @@ func (q *Queue) Scan() []Watched {
 		q.add(req)
 	}
 	q.watch.mu.Lock()
-	q.watch.last, q.watch.at = out, time.Now()
+	q.watch.last, q.watch.repos, q.watch.at = out, repos, time.Now()
 	q.watch.mu.Unlock()
 	for _, w := range out {
 		q.updateComments(w.Repo)
@@ -102,19 +144,61 @@ func (q *Queue) LastScan() ([]Watched, time.Time) {
 	return append([]Watched(nil), q.watch.last...), q.watch.at
 }
 
-// candidates lists each repo with a job here, with a clone and its default branch. It takes the
-// newest job whose folder still reads as a clone: a push from a worktree that's since been
-// removed leaves a job pointing at nothing.
-func (q *Queue) candidates() []Watched {
-	found := map[string]bool{}
-	var out []Watched
+// Repos returns what the last Scan found for each repo with a run here, newest run first.
+func (q *Queue) Repos() ([]RepoStatus, time.Time) {
+	q.watch.mu.Lock()
+	defer q.watch.mu.Unlock()
+	return append([]RepoStatus(nil), q.watch.repos...), q.watch.at
+}
+
+func notLocalWhy(mode string, pushed bool) string {
+	why := "CI_MODE isn't set on GitHub, so GitHub Actions runs its CI."
+	if mode != "" {
+		why = fmt.Sprintf("CI_MODE on GitHub is %s, so GitHub Actions runs its CI.", mode)
+	}
+	if pushed {
+		why += " A push with CI_MODE=local in the shell still runs here, but its merges don't get a run."
+	}
+	return why
+}
+
+// known lists each repo with a job here, newest job first. Its clone is the newest job's folder
+// that still reads as a clone: a push from a worktree that's since been removed leaves a job
+// pointing at nothing.
+func (q *Queue) known() []RepoStatus {
+	at := map[string]int{}
+	branches := map[string]string{} // folder -> its default branch, "" when it isn't a clone
+	var out []RepoStatus
 	for _, j := range q.Jobs() {
-		if found[j.Repo] {
+		i, ok := at[j.Repo]
+		if !ok {
+			i = len(out)
+			at[j.Repo] = i
+			out = append(out, RepoStatus{Repo: j.Repo, LastRun: j.ID, LastState: j.State, LastAt: j.Enqueued, lastDir: j.Dir})
+		}
+		r := &out[i]
+		r.pushed = r.pushed || j.Kind == KindPush
+		if r.Dir != "" {
 			continue
 		}
-		if b := defaultBranch(j.Dir); b != "" {
-			found[j.Repo] = true
-			out = append(out, Watched{Repo: j.Repo, Dir: j.Dir, Branch: b})
+		b, seen := branches[j.Dir]
+		if !seen {
+			b = defaultBranch(j.Dir)
+			branches[j.Dir] = b
+		}
+		if b != "" {
+			r.Dir, r.Branch = j.Dir, b
+		}
+	}
+	return out
+}
+
+// candidates lists each repo with a job here and a clone, with its default branch.
+func (q *Queue) candidates() []Watched {
+	var out []Watched
+	for _, r := range q.known() {
+		if r.Dir != "" {
+			out = append(out, Watched{Repo: r.Repo, Dir: r.Dir, Branch: r.Branch})
 		}
 	}
 	return out
@@ -134,8 +218,9 @@ func (q *Queue) cloneFor(repo, dir string) string {
 	return ""
 }
 
-// isLocal reports whether the repo's CI_MODE is local. In any other mode GitHub runs its CI.
-func (q *Queue) isLocal(repo string) bool {
+// mode returns the repo's CI_MODE. In any mode but local, GitHub runs its CI. An answer is
+// trusted for modeEvery, and a failed read keeps the last answer.
+func (q *Queue) mode(repo string) (string, error) {
 	q.watch.mu.Lock()
 	defer q.watch.mu.Unlock()
 	if q.watch.modes == nil {
@@ -144,13 +229,13 @@ func (q *Queue) isLocal(repo string) bool {
 	m, ok := q.watch.modes[repo]
 	if !ok || time.Since(m.at) > modeEvery {
 		mode, err := q.gh.Mode(repo)
-		if err != nil && ok {
-			mode = m.mode // keep the last answer through a GitHub hiccup
+		if err != nil && ok && m.err == nil {
+			mode, err = m.mode, nil // keep the last answer through a GitHub hiccup
 		}
-		m = watchedMode{mode: mode, at: time.Now()}
+		m = watchedMode{mode: mode, err: err, at: time.Now()}
 		q.watch.modes[repo] = m
 	}
-	return m.mode == "local"
+	return m.mode, m.err
 }
 
 func (q *Queue) hasJob(repo, sha string) bool {
