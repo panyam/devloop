@@ -597,7 +597,10 @@ versions it pins; a cascade catches dependents up separately.
    merge as `#N title`, then the direct commits. It skips `ignore_commits` subjects and
    `ignore_paths`. These notes go on the tag only, not into the changelog.
 3. `dagbump publish` later creates the forge release for the unit's newest version tag, or
-   `--tag vX.Y.Z`, which starts workflows on `release: published`. Its notes list the merges and
+   `--tag vX.Y.Z`, which starts workflows on `release: published`. Before that, it adds the
+   version's entry to the changelog (and notes file) from the same notes, and pushes it as
+   `release: notes for vX.Y.Z`, unless the version has an entry already or the repo sets
+   `notes.changelog: none`. Its notes list the merges and
    direct commits since the newest published release below that version. With no earlier
    release, or nothing to list, they are the tag's annotation. It refuses a tag that origin lacks,
    and a unit with `publish.github_release: false`. Then it runs steps 8 to 10 as `--resume`

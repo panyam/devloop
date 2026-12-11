@@ -30,9 +30,11 @@
   (`TestChannelBasedDebouncing`) can fail on timing. Rerun them alone before chasing a failure.
 
 ## Releases
-- Cut releases with `dagbump release --version vX.Y.Z --notes notes.md`, which follows
-  `.dagbump.yaml`: it bumps `VERSION`, adds the notes to `RELEASE_NOTES.md`, tags, pushes and
-  creates the GitHub release. Add `--dry-run` first.
+- devci tags each green merge to main with `make tag-next`: the next patch, a `VERSION` commit,
+  and no GitHub release. `dagbump publish` makes the release for the newest tag: it adds the
+  `RELEASE_NOTES.md` entry from the merges since the last published release, then creates the
+  GitHub release. Add `--dry-run` first. For a minor or major version, or hand-written notes, use
+  `dagbump release --version vX.Y.Z --notes notes.md`.
 - `make install-dagbump` installs only dagbump and leaves `.LAST_BUILT_AT` alone. dagbump's
   own notes for working on it are in `dagbump/CLAUDE.md`.
 - `make install-forgemirror` installs forgemirror, which mirrors GitHub repos to GitLab and

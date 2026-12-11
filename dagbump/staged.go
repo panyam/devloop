@@ -3,6 +3,7 @@ package dagbump
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -170,7 +171,41 @@ func (g *Graph) Publish(u *Unit, r *Runner, opts ReleaseOptions) (*ReleasePlan, 
 			return nil, err
 		}
 	}
+	if err := publishNotes(u, r, v, notes); err != nil {
+		return nil, err
+	}
 	r.Env = append(r.Env, "V="+v, "NOTES="+notes)
 	opts.Resume, opts.NoForgeRelease = true, false
 	return rp, g.publishSteps(u, r, rp, notes, opts)
+}
+
+// publishNotes adds v's entry to the changelog, and its notes file, from the release's notes, as
+// release --notes does. It pushes them in a "release: notes for v" commit, which dagbump doesn't
+// count as unreleased and devci skips. A version whose entry exists, as after release --notes or
+// a publish that failed after pushing, is left alone. So is a repo with no changelog or notes
+// file, or one that sets notes.changelog: none.
+func publishNotes(u *Unit, r *Runner, v, notes string) error {
+	if notes == "" {
+		return nil
+	}
+	changelog, file := notesTargets(u, v)
+	p := u.Project
+	if changelog != "" {
+		if b, _ := os.ReadFile(filepath.Join(p.Dir, changelog)); strings.Contains(string(b), "## ["+v+"]") {
+			r.Note("%s already has a %s entry", changelog, v)
+			return nil
+		}
+	} else if file == "" {
+		return nil
+	} else if _, err := os.Stat(filepath.Join(p.Dir, file)); err == nil {
+		r.Note("%s exists already", file)
+		return nil
+	}
+	if err := writeNotes(u, r, v, notes); err != nil {
+		return err
+	}
+	if err := r.Step(p.Dir, "git commit -q -m "+shellQuote("release: notes for "+v)); err != nil {
+		return err
+	}
+	return r.Step(p.Dir, "git push origin HEAD:"+p.DefaultBranch)
 }
