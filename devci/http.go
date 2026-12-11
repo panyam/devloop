@@ -49,6 +49,11 @@ func Handler(q *Queue) http.Handler {
 	mux.HandleFunc("GET /setup/github-app", setup.page)
 	mux.HandleFunc("GET /setup/github-app/callback", setup.callback)
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "ok\n") })
+	mux.HandleFunc("GET /api-usage", func(w http.ResponseWriter, r *http.Request) {
+		since, calls := apiUsage.Snapshot()
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]any{"since": since, "calls": calls})
+	})
 	mux.HandleFunc("POST /enqueue", func(w http.ResponseWriter, r *http.Request) {
 		if !jsonBody(w, r) {
 			return

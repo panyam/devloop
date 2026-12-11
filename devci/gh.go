@@ -13,29 +13,34 @@ import (
 	"time"
 )
 
-// GH is GitHub through the gh CLI, logged in as whoever runs the daemon.
-type GH struct{}
+// GH is GitHub through the gh CLI, logged in as whoever runs the daemon. With App set, reads use
+// the App's installation token where the App is installed (see api).
+type GH struct {
+	App *App
+}
 
 // HasCommit asks GitHub for the commit. Any error, such as a 422 before the push lands, is a no.
-func (GH) HasCommit(repo, sha string) bool {
-	return exec.Command("gh", "api", "repos/"+repo+"/commits/"+sha, "--silent").Run() == nil
+func (g GH) HasCommit(repo, sha string) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	_, err := g.api(ctx, "HasCommit", repo, true, nil, "repos/"+repo+"/commits/"+sha, "--silent")
+	return err == nil
 }
 
 // Status posts a commit status under context.
-func (GH) Status(repo, sha, context, state, description string) error {
+func (g GH) Status(repo, sha, statusContext, state, description string) error {
 	if len(description) > 140 {
 		description = description[:140]
 	}
-	out, err := exec.Command("gh", "api", "-X", "POST", "repos/"+repo+"/statuses/"+sha,
-		"-f", "state="+state, "-f", "context="+context, "-f", "description="+description).CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(out)))
-	}
-	return nil
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	_, err := g.api(ctx, "Status", repo, false, nil, "-X", "POST", "repos/"+repo+"/statuses/"+sha,
+		"-f", "state="+state, "-f", "context="+statusContext, "-f", "description="+description)
+	return err
 }
 
 // Commit reads the PRs that contain sha, its check runs, and its statuses other than ci/local.
-func (GH) Commit(repo, sha string) (CommitInfo, error) {
+func (g GH) Commit(repo, sha string) (CommitInfo, error) {
 	var info CommitInfo
 	var prs []struct {
 		Number   int    `json:"number"`
@@ -44,7 +49,7 @@ func (GH) Commit(repo, sha string) (CommitInfo, error) {
 		MergedAt string `json:"merged_at"`
 		URL      string `json:"html_url"`
 	}
-	if err := ghJSON(&prs, "repos/"+repo+"/commits/"+sha+"/pulls"); err != nil {
+	if err := g.json(&prs, "Commit/pulls", repo, "repos/"+repo+"/commits/"+sha+"/pulls"); err != nil {
 		return info, err
 	}
 	for _, p := range prs {
@@ -62,7 +67,7 @@ func (GH) Commit(repo, sha string) (CommitInfo, error) {
 			URL        string `json:"html_url"`
 		} `json:"check_runs"`
 	}
-	if err := ghJSON(&runs, "repos/"+repo+"/commits/"+sha+"/check-runs?per_page=100"); err != nil {
+	if err := g.json(&runs, "Commit/check-runs", repo, "repos/"+repo+"/commits/"+sha+"/check-runs?per_page=100"); err != nil {
 		return info, err
 	}
 	for _, r := range runs.CheckRuns {
@@ -79,7 +84,7 @@ func (GH) Commit(repo, sha string) (CommitInfo, error) {
 			URL     string `json:"target_url"`
 		} `json:"statuses"`
 	}
-	if err := ghJSON(&status, "repos/"+repo+"/commits/"+sha+"/status"); err != nil {
+	if err := g.json(&status, "Commit/status", repo, "repos/"+repo+"/commits/"+sha+"/status"); err != nil {
 		return info, err
 	}
 	for _, st := range status.Statuses {
@@ -90,10 +95,11 @@ func (GH) Commit(repo, sha string) (CommitInfo, error) {
 	return info, nil
 }
 
-func ghJSON(v any, path string) error {
+// json reads path, a GET, into v.
+func (g GH) json(v any, kind, repo, path string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "gh", "api", path).Output()
+	out, err := g.api(ctx, kind, repo, true, nil, path)
 	if err != nil {
 		return fmt.Errorf("gh api %s: %w", path, err)
 	}
@@ -101,13 +107,13 @@ func ghJSON(v any, path string) error {
 }
 
 // BranchHead reads the branch's commit on GitHub.
-func (GH) BranchHead(repo, branch string) (string, error) {
+func (g GH) BranchHead(repo, branch string) (string, error) {
 	var b struct {
 		Commit struct {
 			SHA string `json:"sha"`
 		} `json:"commit"`
 	}
-	if err := ghJSON(&b, "repos/"+repo+"/branches/"+branch); err != nil {
+	if err := g.json(&b, "BranchHead", repo, "repos/"+repo+"/branches/"+branch); err != nil {
 		return "", err
 	}
 	return b.Commit.SHA, nil
@@ -115,6 +121,7 @@ func (GH) BranchHead(repo, branch string) (string, error) {
 
 // Dispatch runs `gh workflow run <workflow> --ref <ref>`.
 func (GH) Dispatch(repo, workflow, ref string) error {
+	apiUsage.add("Dispatch", "user")
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, "gh", "workflow", "run", workflow, "-R", repo, "--ref", ref).CombinedOutput()
@@ -125,13 +132,13 @@ func (GH) Dispatch(repo, workflow, ref string) error {
 }
 
 // Mode reads the repo's CI_MODE variable. A repo without one answers 404, which is github mode.
-func (GH) Mode(repo string) (string, error) {
+func (g GH) Mode(repo string) (string, error) {
 	var v struct {
 		Value string `json:"value"`
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "gh", "api", "repos/"+repo+"/actions/variables/CI_MODE").Output()
+	out, err := g.api(ctx, "Mode", repo, true, nil, "repos/"+repo+"/actions/variables/CI_MODE")
 	if err != nil {
 		if strings.Contains(string(out), "Not Found") {
 			return "", nil
@@ -146,7 +153,7 @@ func (GH) Mode(repo string) (string, error) {
 
 // UploadSARIF gzips and base64-encodes a SARIF file, as code scanning wants it, and posts it with
 // gh, whose token needs the repo or security_events scope.
-func (GH) UploadSARIF(repo, sha, ref, path string) error {
+func (g GH) UploadSARIF(repo, sha, ref, path string) error {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return err
@@ -158,16 +165,12 @@ func (GH) UploadSARIF(repo, sha, ref, path string) error {
 	body, _ := json.Marshal(map[string]string{"commit_sha": sha, "ref": ref, "sarif": base64.StdEncoding.EncodeToString(gz.Bytes())})
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "gh", "api", "-X", "POST", "repos/"+repo+"/code-scanning/sarifs", "--input", "-")
-	cmd.Stdin = bytes.NewReader(body)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(out)))
-	}
-	return nil
+	_, err = g.api(ctx, "UploadSARIF", repo, false, bytes.NewReader(body), "-X", "POST", "repos/"+repo+"/code-scanning/sarifs", "--input", "-")
+	return err
 }
 
 // PRs reads the 50 most recently updated pull requests.
-func (GH) PRs(repo string) ([]PRInfo, error) {
+func (g GH) PRs(repo string) ([]PRInfo, error) {
 	var raw []struct {
 		Number         int        `json:"number"`
 		Title          string     `json:"title"`
@@ -181,7 +184,7 @@ func (GH) PRs(repo string) ([]PRInfo, error) {
 			Ref string `json:"ref"`
 		} `json:"head"`
 	}
-	if err := ghJSON(&raw, "repos/"+repo+"/pulls?state=all&sort=updated&direction=desc&per_page=50"); err != nil {
+	if err := g.json(&raw, "PRs", repo, "repos/"+repo+"/pulls?state=all&sort=updated&direction=desc&per_page=50"); err != nil {
 		return nil, err
 	}
 	out := make([]PRInfo, 0, len(raw))
@@ -197,14 +200,14 @@ func (GH) PRs(repo string) ([]PRInfo, error) {
 }
 
 // Releases reads the 30 newest GitHub Releases.
-func (GH) Releases(repo string) ([]ReleaseInfo, error) {
+func (g GH) Releases(repo string) ([]ReleaseInfo, error) {
 	var raw []struct {
 		Tag        string `json:"tag_name"`
 		Draft      bool   `json:"draft"`
 		Prerelease bool   `json:"prerelease"`
 		URL        string `json:"html_url"`
 	}
-	if err := ghJSON(&raw, "repos/"+repo+"/releases?per_page=30"); err != nil {
+	if err := g.json(&raw, "Releases", repo, "repos/"+repo+"/releases?per_page=30"); err != nil {
 		return nil, err
 	}
 	out := make([]ReleaseInfo, 0, len(raw))
@@ -215,11 +218,11 @@ func (GH) Releases(repo string) ([]ReleaseInfo, error) {
 }
 
 // FindComment pages through the PR's comments for the one that starts with marker.
-func (GH) FindComment(repo string, pr int, marker string) (int64, string, error) {
+func (g GH) FindComment(repo string, pr int, marker string) (int64, string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "gh", "api", "--paginate", fmt.Sprintf("repos/%s/issues/%d/comments?per_page=100", repo, pr),
-		"--jq", `.[] | select(.body | startswith("`+marker+`")) | {id, body}`).Output()
+	out, err := g.api(ctx, "FindComment", repo, true, nil, "--paginate", fmt.Sprintf("repos/%s/issues/%d/comments?per_page=100", repo, pr),
+		"--jq", `.[] | select(.body | startswith("`+marker+`")) | {id, body}`)
 	if err != nil {
 		return 0, "", fmt.Errorf("reading #%d's comments: %w", pr, err)
 	}
@@ -238,29 +241,25 @@ func (GH) FindComment(repo string, pr int, marker string) (int64, string, error)
 }
 
 // PutComment edits the comment, or creates one on the PR when id is 0.
-func (GH) PutComment(repo string, pr int, id int64, body string) error {
+func (g GH) PutComment(repo string, pr int, id int64, body string) error {
 	path, method := fmt.Sprintf("repos/%s/issues/%d/comments", repo, pr), "POST"
 	if id != 0 {
 		path, method = fmt.Sprintf("repos/%s/issues/comments/%d", repo, id), "PATCH"
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "gh", "api", "-X", method, path, "-F", "body=@-")
-	cmd.Stdin = strings.NewReader(body)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(out)))
-	}
-	return nil
+	_, err := g.api(ctx, "PutComment", repo, false, strings.NewReader(body), "-X", method, path, "-F", "body=@-")
+	return err
 }
 
 // CreatePR opens a pull request with the API, so it needs no local checkout of the branch.
-func (GH) CreatePR(repo, head, base, title, body string) (PR, error) {
+func (g GH) CreatePR(repo, head, base, title, body string) (PR, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "gh", "api", "-X", "POST", "repos/"+repo+"/pulls",
-		"-f", "title="+title, "-f", "head="+head, "-f", "base="+base, "-f", "body="+body).CombinedOutput()
+	out, err := g.api(ctx, "CreatePR", repo, false, nil, "-X", "POST", "repos/"+repo+"/pulls",
+		"-f", "title="+title, "-f", "head="+head, "-f", "base="+base, "-f", "body="+body)
 	if err != nil {
-		return PR{}, fmt.Errorf("%w: %s", err, strings.TrimSpace(string(out)))
+		return PR{}, err
 	}
 	var p struct {
 		Number int    `json:"number"`
