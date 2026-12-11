@@ -5,7 +5,7 @@ Maintained by /checkpoint: one thread per branch, pruned when the branch merges.
 
 ## At a glance
 
-- No open branches or PRs. devci and dagbump run at v0.8.5 on this Mac.
+- No open branches or PRs. devci and dagbump run at v0.8.4 on this Mac.
 - #99 (devci run page): part 1 merged (PR 101). Next: part 2, following a running step's log
   from its `ci: <step> start` line, then part 3, the timeline.
 - Tagging works end to end: 9 local-ci libraries run `make tag-next` pinned to `dagbump@v0.8.4`
