@@ -1,5 +1,12 @@
 # Devloop Release Notes
 
+## [v0.8.7] - 2026-12-10
+
+This release only moves devloop to the latest gocurrent.
+
+Dependencies
+- github.com/panyam/gocurrent v0.1.5 -> v0.1.7. gocurrent changed only its CI and its toolchain pin, and its API is unchanged.
+
 ## [v0.8.4] - 2026-12-10
 
 ## Merged
