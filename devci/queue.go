@@ -507,6 +507,8 @@ func (q *Queue) execute(ctx context.Context, j *Job) (state, msg string) {
 		return Errored, err.Error()
 	}
 	defer logf.Close()
+	// A run queued again after a restart starts a new log, so the old attempt's times go too.
+	_ = os.Remove(timesPath(j.Log))
 
 	wt := filepath.Join(q.opts.Root, "wt", strings.ReplaceAll(j.Repo, "/", "_"), fmt.Sprintf("%d-%s", j.ID, short(j.SHA)))
 	_ = os.RemoveAll(wt)
