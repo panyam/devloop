@@ -591,7 +591,7 @@ versions it pins; a cascade catches dependents up separately.
 1. `release --next-patch` releases the next patch version. When nothing is unreleased since the
    last tag, it prints `nothing to tag` and exits 0. A version tag at HEAD leaves nothing
    unreleased, so a runner can call it after every green run.
-2. `--no-github-release` runs steps 1 to 9 and stops before step 10. The tag push still starts
+2. `--no-github-release` runs steps 1 to 9 and stops before step 10. A direct npm publish (step 8) waits too, with its `npm whoami` check, so a runner with no npm login can tag. The tag push still starts
    tag workflows, such as an npm publish from CI. Without `--notes`, the marker tag's annotation
    lists the merges on the default branch's first-parent line since the last tag, a GitHub
    merge as `#N title`, then the direct commits. It skips `ignore_commits` subjects and
