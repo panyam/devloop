@@ -30,3 +30,10 @@ test("a carriage return keeps what follows it", () => {
 test("escapes the anchor", () => {
   assert.match(logRows("x", 'a"b'), /id="a&quot;b:L1"/);
 });
+
+test("rendering in chunks with one state matches rendering at once", () => {
+  const text = "one\n\x1b[33mtwo\nthree\x1b[0m\nfour\n";
+  const state = {};
+  const chunks = ["one\n\x1b[33mtwo\n", "three\x1b[0m\n", "four\n"].map(c => logRows(c, "s", state)).join("");
+  assert.strictEqual(chunks, logRows(text, "s"));
+});

@@ -1,6 +1,7 @@
 package devci
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -12,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestHTTP(t *testing.T) {
@@ -188,5 +190,65 @@ func TestHTTPRepos(t *testing.T) {
 	var repos []RepoStatus
 	if err := json.Unmarshal([]byte(get("/repos")), &repos); err != nil || len(repos) != 2 || repos[1].Repo != "panyam/fake" || repos[1].Why == "" {
 		t.Errorf("/repos = %+v, %v", repos, err)
+	}
+}
+
+// A step's log streams while the step runs, and the stream ends at the step's result line, not
+// at the end of the run.
+func TestHTTPFollowsAStepLog(t *testing.T) {
+	f := newFixture(t)
+	gate := t.TempDir()
+	script := fmt.Sprintf(`#!/bin/sh
+echo "ci: slow start"
+echo one >"$LOCAL_CI_ARTIFACTS/slow.log"
+while [ ! -f %[1]s/step ]; do sleep 0.05; done
+echo two >>"$LOCAL_CI_ARTIFACTS/slow.log"
+echo "ci: slow pass, 1s"
+while [ ! -f %[1]s/run ]; do sleep 0.05; done
+`, gate)
+	if err := os.WriteFile(f.runner, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	q := f.queue(ctx, Options{})
+	srv := httptest.NewServer(Handler(q))
+	defer srv.Close()
+	id := f.enqueue(q, f.commit("feature", map[string]string{"code": "0"}), "feature").ID
+	defer os.WriteFile(filepath.Join(gate, "run"), nil, 0o644)
+
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		j, _ := q.Job(id)
+		if s := Steps(j); len(s) == 1 && s[0].Running && s[0].Log == "slow.log" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("step slow never ran: %+v", j)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	req, _ := http.NewRequest("GET", fmt.Sprintf("%s/runs/%d/files/slow.log", srv.URL, id), nil)
+	req.Header.Set("Accept", "text/event-stream")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if ct := resp.Header.Get("Content-Type"); ct != "text/event-stream" {
+		t.Fatalf("Content-Type = %q", ct)
+	}
+	rd := bufio.NewReader(resp.Body)
+	if line, err := rd.ReadString('\n'); err != nil || line != "data: one\n" {
+		t.Fatalf("first line = %q, %v", line, err)
+	}
+	os.WriteFile(filepath.Join(gate, "step"), nil, 0o644)
+	rest, _ := io.ReadAll(rd)
+	if want := "\ndata: two\n\nevent: done\ndata: passed\n\n"; string(rest) != want {
+		t.Errorf("rest of the stream = %q, want %q", rest, want)
+	}
+	if j, _ := q.Job(id); j.Done() {
+		t.Errorf("the stream waited for the run to end: %s", j.State)
 	}
 }

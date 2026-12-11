@@ -278,6 +278,10 @@ func Handler(q *Queue) http.Handler {
 			return
 		}
 		defer root.Close()
+		if name, ok := strings.CutSuffix(r.PathValue("path"), ".log"); ok && r.Header.Get("Accept") == "text/event-stream" {
+			followStep(q, j.ID, root, name, w, r)
+			return
+		}
 		if strings.HasSuffix(r.PathValue("path"), ".log") {
 			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		}
@@ -289,7 +293,13 @@ func Handler(q *Queue) http.Handler {
 			return
 		}
 		if r.Header.Get("Accept") == "text/event-stream" {
-			followLog(q, j.ID, w, r)
+			follow(w, r, func() (*os.File, error) {
+				j, _ := q.Job(j.ID)
+				return os.Open(j.Log)
+			}, func() (bool, string) {
+				j, _ := q.Job(j.ID)
+				return j.Done(), j.State
+			})
 			return
 		}
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
@@ -442,9 +452,24 @@ func jobFor(q *Queue, w http.ResponseWriter, r *http.Request) (Job, bool) {
 	return j, ok
 }
 
-// followLog sends the log line by line as server-sent events, then a "done" event once the job
-// has finished and every line is sent.
-func followLog(q *Queue, id int, w http.ResponseWriter, r *http.Request) {
+// followStep follows a step's log, <name>.log in the run's artifacts, until the run log has the
+// step's result line or the run ends. The done event's data is passed or failed.
+func followStep(q *Queue, id int, root *os.Root, name string, w http.ResponseWriter, r *http.Request) {
+	follow(w, r, func() (*os.File, error) { return root.Open(name + ".log") }, func() (bool, string) {
+		j, _ := q.Job(id)
+		for _, s := range Steps(j) {
+			if s.Name == name && !s.Running {
+				return true, map[bool]string{true: Passed, false: Failed}[s.Passed]
+			}
+		}
+		return j.Done(), j.State
+	})
+}
+
+// follow sends a file line by line as server-sent events, then a "done" event with finished's
+// data once finished reports true and every line is sent. It opens the file again each poll
+// until open succeeds, since a queued run has no log yet.
+func follow(w http.ResponseWriter, r *http.Request, open func() (*os.File, error), finished func() (bool, string)) {
 	fl, ok := w.(http.Flusher)
 	if !ok {
 		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
@@ -461,10 +486,9 @@ func followLog(q *Queue, id int, w http.ResponseWriter, r *http.Request) {
 	var rd *bufio.Reader
 	var partial string
 	for {
-		j, _ := q.Job(id)
-		done := j.Done()
+		done, data := finished()
 		if f == nil {
-			if f, _ = os.Open(j.Log); f != nil {
+			if f, _ = open(); f != nil {
 				rd = bufio.NewReader(f)
 			}
 		}
@@ -481,7 +505,7 @@ func followLog(q *Queue, id int, w http.ResponseWriter, r *http.Request) {
 			if partial != "" {
 				fmt.Fprintf(w, "data: %s\n\n", partial)
 			}
-			fmt.Fprintf(w, "event: done\ndata: %s\n\n", j.State)
+			fmt.Fprintf(w, "event: done\ndata: %s\n\n", data)
 			fl.Flush()
 			return
 		}
@@ -697,7 +721,7 @@ const runStyle = `<style>
 #side a{display:flex;gap:.4rem;padding:.3rem .5rem;border-radius:6px;color:#222;text-decoration:none;white-space:nowrap}
 #side .nm{overflow:hidden;text-overflow:ellipsis}#side .mark{flex:none}
 #side a:hover{background:#f3f3f5}#side a.on{background:#e8effd;font-weight:600}
-#side a.passed .mark{color:#176f2c}#side a.failed{color:#b42318}
+#side a.passed .mark{color:#176f2c}#side a.failed{color:#b42318}#side a.running .mark{color:#8a6100}
 #side .dur{flex:none;margin-left:auto;padding-left:.5rem;color:#777;font-weight:400;font-size:12px}
 .side-head{margin:.8rem .5rem .2rem;color:#777;font-size:12px;font-weight:600}#side .none{margin:.2rem .5rem;color:#777}
 main{min-width:0}main h2:first-child{margin-top:0}.note{color:#555}
@@ -724,7 +748,7 @@ var runPage = template.Must(template.New("run").Funcs(funcs).Funcs(template.Func
 <a href="#summary" data-pane="summary">Summary</a>
 <a href="#output" data-pane="output">Run output</a>
 <div class="side-head">Steps</div>
-<div id="step-nav">{{range .Steps}}<a href="#{{.Name}}" data-pane="step" data-step="{{.Name}}" data-log="{{.Log}}" data-details="{{.Details}}" class="{{if .Passed}}passed{{else}}failed{{end}}" title="{{.Name}}"><span class="mark">{{if .Passed}}✓{{else}}✗{{end}}</span><span class="nm">{{.Name}}</span><span class="dur">{{.Duration}}</span></a>
+<div id="step-nav">{{range .Steps}}<a href="#{{.Name}}" data-pane="step" data-step="{{.Name}}" data-log="{{.Log}}" data-details="{{.Details}}" class="{{if .Running}}running{{else if .Passed}}passed{{else}}failed{{end}}" title="{{.Name}}"><span class="mark">{{if .Running}}●{{else if .Passed}}✓{{else}}✗{{end}}</span><span class="nm">{{.Name}}</span><span class="dur">{{.Duration}}</span></a>
 {{else}}<p class="none">No steps yet.</p>{{end}}</div>
 </nav>
 <main>
@@ -751,7 +775,7 @@ var runPage = template.Must(template.New("run").Funcs(funcs).Funcs(template.Func
 <h2>Steps</h2>
 <table id="steps"><tr><th>Step</th><th>Result</th><th>Details</th><th>Log</th></tr>
 {{range .Steps}}<tr><td><a href="#{{.Name}}">{{.Name}}</a></td>
-<td class="{{if .Passed}}passed{{else}}failed{{end}}">{{if .Passed}}pass{{else}}FAIL{{end}}</td><td>{{.Details}}</td>
+<td class="{{if .Running}}running{{else if .Passed}}passed{{else}}failed{{end}}">{{if .Running}}running{{else if .Passed}}pass{{else}}FAIL{{end}}</td><td>{{.Details}}</td>
 <td>{{if .Log}}<a href="/runs/{{$.ID}}/files/{{.Log}}">{{.Log}}</a>{{end}}</td></tr>
 {{else}}<tr><td colspan="4">No steps yet. A step is a <code>ci: &lt;step&gt; pass|FAIL, &lt;details&gt;</code> line.</td></tr>{{end}}
 </table>
