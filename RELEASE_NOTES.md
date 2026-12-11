@@ -1,5 +1,24 @@
 # Devloop Release Notes
 
+## [v0.8.1] - 2026-12-10
+
+A patch release so devci can tag each green merge with `make tag-next`.
+
+Added
+- `dagbump release --branch <name>` releases from a HEAD detached at `origin/<name>`, as in devci's tag-next worktree, and refuses any other detached HEAD (PR 102).
+
+Fixed
+- devci skips a run on the default branch when every commit since a passed run starts with `release: `, such as the version commit `make tag-next` pushes and oneauth's commit that restores in-repo replaces. These ran full CI again before (PR 102).
+
+A repo's target:
+
+```make
+tag-next:
+	go run github.com/panyam/devloop/cmd/dagbump@v0.8.1 release --next-patch --no-github-release --allow-lagging --branch $(LOCAL_CI_BRANCH)
+```
+
+Run `devci install` after updating.
+
 ## [v0.8.0] - 2026-12-10
 
 This release adds devci's /tree page: dagbump's graph of every repo, with each repo's CI.
