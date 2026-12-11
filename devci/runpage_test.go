@@ -64,6 +64,16 @@ func TestLogViewJS(t *testing.T) {
 	}
 }
 
+func TestTimelineJS(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("needs node")
+	}
+	if out, err := exec.Command(node, "--test", "timeline.test.js").CombinedOutput(); err != nil {
+		t.Fatalf("timeline.test.js: %v\n%s", err, out)
+	}
+}
+
 func TestRunPageSidebar(t *testing.T) {
 	_, page := getRunPage(t, "0")
 	for _, want := range []string{

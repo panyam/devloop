@@ -712,6 +712,9 @@ button.open-pr{font-size:12px;padding:.05rem .45rem;border:1px solid #1f6feb;col
 //go:embed logview.js
 var logviewJS string
 
+//go:embed timeline.js
+var timelineJS string
+
 //go:embed run.js
 var runJS string
 
@@ -736,7 +739,7 @@ main{min-width:0}main h2:first-child{margin-top:0}.note{color:#555}
 .a-bg1{background:#ffebe9}.a-bg2{background:#dafbe1}.a-bg3{background:#fff8c5}.a-bg4{background:#ddf4ff}.a-bg5{background:#fbefff}.a-bg6{background:#d8f8f5}
 </style>`
 
-var runPage = template.Must(template.New("run").Funcs(funcs).Funcs(template.FuncMap{"mark": stageMark, "runJS": func() template.JS { return template.JS(logviewJS + "\n" + runJS) }}).Parse(stripTmpl + `<!DOCTYPE html>
+var runPage = template.Must(template.New("run").Funcs(funcs).Funcs(template.FuncMap{"mark": stageMark, "runJS": func() template.JS { return template.JS(logviewJS + "\n" + timelineJS + "\n" + runJS) }}).Parse(stripTmpl + `<!DOCTYPE html>
 <html><head><title>#{{.ID}} {{.Repo}} {{short .SHA}}</title>` + style + pipelineStyle + runStyle + `</head><body data-run="{{.ID}}"{{if .Done}} data-done="1"{{end}}>
 <p><a href="/">All runs</a></p>
 <h1>#{{.ID}} {{.Repo}} <code>{{short .SHA}}</code></h1>
