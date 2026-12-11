@@ -130,14 +130,27 @@ const firstFailed = document.querySelector('#side a[data-pane="step"].failed');
 const firstRunning = () => document.querySelector('#side a[data-pane="step"].running');
 show(location.hash || (state.className === "failed" && firstFailed ? "#" + firstFailed.dataset.step :
   !document.body.dataset.done && firstRunning() ? "#" + firstRunning().dataset.step : "#summary"));
+// The timeline: a finished run's ends at its finish, a running run's at now. A page opened
+// while the run was queued has no start, so it starts at the first step's.
+const timeline = document.getElementById("timeline"), body = document.body.dataset;
+const drawTimeline = list => {
+  const firsts = (list || []).filter(s => s.started).map(s => Date.parse(s.started));
+  const start = +body.started || Math.min(...firsts), end = +body.finished || Date.now();
+  timeline.innerHTML = timelineHTML(list, start, end);
+  document.getElementById("timeline-wrap").hidden = !timeline.innerHTML;
+};
+if (body.done) fetch("/runs/" + RUN + "/steps").then(r => r.json()).then(drawTimeline);
+// A step's time: ci.sh's own, else from its times, counting up while it runs.
+const dur = s => s.duration || (s.started && (s.ended || s.running) ? fmtDur((s.ended ? Date.parse(s.ended) : Date.now()) - Date.parse(s.started)) : "");
 // While it runs, the step table follows /steps.
 if (!document.body.dataset.done) {
   const steps = document.getElementById("steps");
   const esc = s => s.replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"})[c]);
   const nav = document.getElementById("step-nav");
   const result = s => s.running ? "running" : s.passed ? "passed" : "failed";
-  const poll = setInterval(() => fetch("/runs/" + RUN + "/steps").then(r => r.json()).then(list => {
+  const tick = () => fetch("/runs/" + RUN + "/steps").then(r => r.json()).then(list => {
     list = list || [];
+    drawTimeline(list);
     steps.innerHTML = "<tr><th>Step</th><th>Result</th><th>Details</th><th>Log</th></tr>" + list.map(s =>
       '<tr><td><a href="#' + esc(s.name) + '">' + esc(s.name) + "</a>" +
       '</td><td class="' + result(s) + '">' + {running: "running", passed: "pass", failed: "FAIL"}[result(s)] +
@@ -147,12 +160,14 @@ if (!document.body.dataset.done) {
     nav.innerHTML = list.length ? list.map(s =>
       '<a href="#' + esc(s.name) + '" data-pane="step" data-step="' + esc(s.name) + '" data-log="' + esc(s.log || "") +
       '" data-details="' + esc(s.details || "") + '" class="' + result(s) + (s.name === current ? " on" : "") + '" title="' + esc(s.name) + '"><span class="mark">' +
-      {running: "●", passed: "✓", failed: "✗"}[result(s)] + '</span><span class="nm">' + esc(s.name) + '</span><span class="dur">' + esc(s.duration || "") + "</span></a>").join("") : '<p class="none">No steps yet.</p>';
+      {running: "●", passed: "✓", failed: "✗"}[result(s)] + '</span><span class="nm">' + esc(s.name) + '</span><span class="dur">' + esc(dur(s)) + "</span></a>").join("") : '<p class="none">No steps yet.</p>';
     // With no hash, the page shows whichever step is running, so it moves on when a step ends.
     const run = firstRunning();
     if (!location.hash && run && stepLog.dataset.step !== run.dataset.step) show("#" + run.dataset.step);
     else if (!location.hash && !panes.step.hidden) for (const a of nav.querySelectorAll("a")) a.classList.toggle("on", a.dataset.step === stepLog.dataset.step);
-  }), 3000);
+  });
+  tick();
+  const poll = setInterval(tick, 3000);
   es.addEventListener("done", () => clearInterval(poll));
 }
 

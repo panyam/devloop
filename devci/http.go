@@ -733,6 +733,9 @@ main{min-width:0}main h2:first-child{margin-top:0}.note{color:#555}
 .logview .ln{display:flex;white-space:pre-wrap;word-break:break-all}
 .logview .ln>a{flex:none;width:4rem;padding-right:1rem;text-align:right;color:#999;text-decoration:none;user-select:none}
 .logview .ln:target,.logview .ln.hl{background:#fff3c4}.logview .ln>a:hover{color:#1f6feb}
+.tl-row{display:flex;align-items:center;gap:.6rem;height:22px}.tl-name{flex:none;width:12rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tl-track{position:relative;flex:1;height:12px;background:#f3f3f5;border-radius:3px}.tl-bar{position:absolute;top:0;bottom:0;border-radius:3px}
+.tl-bar.passed{background:#2da44e}.tl-bar.failed{background:#cf222e}.tl-bar.running{background:#d4a72c}.tl-dur{flex:none;width:4.5rem;text-align:right;color:#777;font-size:12px}
 .a-b{font-weight:700}.a-dim{opacity:.7}
 .a-fg0{color:#24292f}.a-fg1{color:#cf222e}.a-fg2{color:#116329}.a-fg3{color:#9a6700}.a-fg4{color:#0550ae}.a-fg5{color:#8250df}.a-fg6{color:#1b7c83}.a-fg7{color:#6e7781}
 .a-fg8{color:#57606a}.a-fg9{color:#a40e26}.a-fg10{color:#1a7f37}.a-fg11{color:#7d4e00}.a-fg12{color:#0969da}.a-fg13{color:#a475f9}.a-fg14{color:#3192aa}.a-fg15{color:#8c959f}
@@ -740,7 +743,7 @@ main{min-width:0}main h2:first-child{margin-top:0}.note{color:#555}
 </style>`
 
 var runPage = template.Must(template.New("run").Funcs(funcs).Funcs(template.FuncMap{"mark": stageMark, "runJS": func() template.JS { return template.JS(logviewJS + "\n" + timelineJS + "\n" + runJS) }}).Parse(stripTmpl + `<!DOCTYPE html>
-<html><head><title>#{{.ID}} {{.Repo}} {{short .SHA}}</title>` + style + pipelineStyle + runStyle + `</head><body data-run="{{.ID}}"{{if .Done}} data-done="1"{{end}}>
+<html><head><title>#{{.ID}} {{.Repo}} {{short .SHA}}</title>` + style + pipelineStyle + runStyle + `</head><body data-run="{{.ID}}"{{if .Done}} data-done="1"{{end}}{{if not .Started.IsZero}} data-started="{{.Started.UnixMilli}}"{{end}}{{if not .Finished.IsZero}} data-finished="{{.Finished.UnixMilli}}"{{end}}>
 <p><a href="/">All runs</a></p>
 <h1>#{{.ID}} {{.Repo}} <code>{{short .SHA}}</code></h1>
 <p>Branch <code>{{.Branch}}</code>, <span id="state" class="{{.State}}">{{.State}}</span>
@@ -775,6 +778,7 @@ var runPage = template.Must(template.New("run").Funcs(funcs).Funcs(template.Func
 {{else}}<tr><td colspan="4">No PRs.</td></tr>{{end}}</table>
 {{if .Direct}}<p>Direct commits:</p><ul>{{range .Direct}}<li><code>{{.}}</code></li>{{end}}</ul>{{end}}
 {{end}}
+<div id="timeline-wrap" hidden><h2>Timeline</h2><div id="timeline"></div></div>
 <h2>Steps</h2>
 <table id="steps"><tr><th>Step</th><th>Result</th><th>Details</th><th>Log</th></tr>
 {{range .Steps}}<tr><td><a href="#{{.Name}}">{{.Name}}</a></td>
