@@ -104,3 +104,19 @@ func TestRunPageFailedStep(t *testing.T) {
 		}
 	}
 }
+
+func TestRunPageMarksARunningStep(t *testing.T) {
+	var b strings.Builder
+	v := &runView{Job: Job{ID: 7, State: Running}, Steps: []Step{{Name: "lint", Passed: true}, {Name: "test", Running: true}}}
+	if err := runPage.Execute(&b, v); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`data-step="test" data-log="" data-details="" class="running" title="test"><span class="mark">●</span>`,
+		`<td class="running">running</td>`,
+	} {
+		if !strings.Contains(b.String(), want) {
+			t.Errorf("run page lacks %q", want)
+		}
+	}
+}

@@ -105,18 +105,19 @@ if (!document.body.dataset.done) {
   const steps = document.getElementById("steps");
   const esc = s => s.replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"})[c]);
   const nav = document.getElementById("step-nav");
+  const result = s => s.running ? "running" : s.passed ? "passed" : "failed";
   const poll = setInterval(() => fetch("/runs/" + RUN + "/steps").then(r => r.json()).then(list => {
     list = list || [];
     steps.innerHTML = "<tr><th>Step</th><th>Result</th><th>Details</th><th>Log</th></tr>" + list.map(s =>
       '<tr><td><a href="#' + esc(s.name) + '">' + esc(s.name) + "</a>" +
-      '</td><td class="' + (s.passed ? "passed" : "failed") + '">' + (s.passed ? "pass" : "FAIL") +
+      '</td><td class="' + result(s) + '">' + {running: "running", passed: "pass", failed: "FAIL"}[result(s)] +
       "</td><td>" + esc(s.details || "") + "</td><td>" +
       (s.log ? '<a href="/runs/' + RUN + '/files/' + esc(s.log) + '">' + esc(s.log) + "</a>" : "") + "</td></tr>").join("");
     const current = decodeURIComponent(location.hash.replace(/^#/, "")).split(":L")[0];
     nav.innerHTML = list.length ? list.map(s =>
       '<a href="#' + esc(s.name) + '" data-pane="step" data-step="' + esc(s.name) + '" data-log="' + esc(s.log || "") +
-      '" data-details="' + esc(s.details || "") + '" class="' + (s.passed ? "passed" : "failed") + (s.name === current ? " on" : "") + '" title="' + esc(s.name) + '"><span class="mark">' +
-      (s.passed ? "✓" : "✗") + '</span><span class="nm">' + esc(s.name) + '</span><span class="dur">' + esc(s.duration || "") + "</span></a>").join("") : '<p class="none">No steps yet.</p>';
+      '" data-details="' + esc(s.details || "") + '" class="' + result(s) + (s.name === current ? " on" : "") + '" title="' + esc(s.name) + '"><span class="mark">' +
+      {running: "●", passed: "✓", failed: "✗"}[result(s)] + '</span><span class="nm">' + esc(s.name) + '</span><span class="dur">' + esc(s.duration || "") + "</span></a>").join("") : '<p class="none">No steps yet.</p>';
   }), 3000);
   es.addEventListener("done", () => clearInterval(poll));
 }
