@@ -23,9 +23,9 @@ endpoint or behaviour change. Issue numbers before the move (#39 to #56) are ci-
   reads devci through the `Runs` interface (fake: `fakeRuns`). Its script, `tree.js`, runs
   before dagbump's page script, so it may register hooks but not call that script's helpers at
   load time. `TestTreeJSParses` runs `node --check` on it.
-- The run page's script is `run.js`, inlined after `logview.js`. The page passes the run's ID and
+- The run page's script is `run.js`, inlined after `logview.js` and `timeline.js`. The page passes the run's ID and
   done state as `data-` attributes on `<body>`, so neither file holds template actions.
-  `TestRunJSParses` runs `node --check`, and `TestLogViewJS` runs `logview.test.js`.
+  `TestRunJSParses` runs `node --check`, and `TestLogViewJS` and `TestTimelineJS` run the two node test files.
 - A template helper that gets the wrong type stops the page part way. The handlers log the error,
   so check `daemon.log` when a page ends early.
 - The live daemon's state is `~/.cache/local-ci/serve`. Don't point a scratch daemon at it: copy
