@@ -149,3 +149,44 @@ func TestHTTP(t *testing.T) {
 		t.Errorf("/enqueue without dir = %d, want 400", resp.StatusCode)
 	}
 }
+
+func TestHTTPRepos(t *testing.T) {
+	f := newFixture(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	q := f.queue(ctx, Options{})
+	srv := httptest.NewServer(Handler(q))
+	defer srv.Close()
+	known(t, f, q)
+	q.skip(Request{Dir: t.TempDir() + "/gone", Repo: "panyam/gone", SHA: f.commit("main", map[string]string{"n": "1"}), Kind: KindMain}, "test")
+	q.Scan()
+
+	get := func(path string) string {
+		t.Helper()
+		resp, err := http.Get(srv.URL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode != 200 {
+			t.Fatalf("%s = %d %s", path, resp.StatusCode, b)
+		}
+		return string(b)
+	}
+
+	page := get("/")
+	for _, want := range []string{"Watching no repos yet. Open Repos below", `<details id="repos">`, "CI_MODE isn&#39;t set on GitHub", "no clone left", "keeps the newest 500 finished runs"} {
+		if !strings.Contains(page, want) {
+			t.Errorf("/ lacks %q", want)
+		}
+	}
+	if page := get("/?repo=panyam/gone"); strings.Contains(page, "CI_MODE isn&#39;t set") || !strings.Contains(page, "no clone left") {
+		t.Error("?repo= didn't filter the Repos table")
+	}
+
+	var repos []RepoStatus
+	if err := json.Unmarshal([]byte(get("/repos")), &repos); err != nil || len(repos) != 2 || repos[1].Repo != "panyam/fake" || repos[1].Why == "" {
+		t.Errorf("/repos = %+v, %v", repos, err)
+	}
+}

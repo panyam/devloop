@@ -161,3 +161,84 @@ func TestWatchSkipsAGoneWorktree(t *testing.T) {
 		t.Errorf("Scan = %+v, want the clone from the older job", w)
 	}
 }
+
+// status returns what the last Scan found for repo.
+func status(t *testing.T, q *Queue, repo string) RepoStatus {
+	t.Helper()
+	repos, _ := q.Repos()
+	for _, r := range repos {
+		if r.Repo == repo {
+			return r
+		}
+	}
+	t.Fatalf("no status for %s in %+v", repo, repos)
+	return RepoStatus{}
+}
+
+// rescan forgets the cached CI_MODEs, so the next Scan reads them again.
+func rescan(q *Queue) {
+	q.watch.mu.Lock()
+	q.watch.modes = nil
+	q.watch.mu.Unlock()
+	q.Scan()
+}
+
+func TestScanSaysWhyARepoIsntWatched(t *testing.T) {
+	f := newFixture(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	q := f.queue(ctx, Options{})
+	known(t, f, q)
+	pushMain(t, f, map[string]string{"code": "0", "scripts/local-ci": pinned})
+
+	q.Scan()
+	r := status(t, q, "panyam/fake")
+	if r.Watched || r.ModeText() != "unset" || !strings.Contains(r.Why, "CI_MODE isn't set") || !strings.Contains(r.Why, "CI_MODE=local in the shell") {
+		t.Errorf("unset mode: %+v", r)
+	}
+	if r.Dir != f.clone || r.Branch != "main" || r.LastState != Passed {
+		t.Errorf("clone or last run: %+v", r)
+	}
+
+	f.gh.modes["panyam/fake"] = "github"
+	rescan(q)
+	if r := status(t, q, "panyam/fake"); r.Watched || !strings.Contains(r.Why, "CI_MODE on GitHub is github") {
+		t.Errorf("github mode: %+v", r)
+	}
+
+	f.gh.modes["panyam/fake"] = "local"
+	rescan(q)
+	if r := status(t, q, "panyam/fake"); !r.Watched || r.Why != "" || r.ModeText() != "local" {
+		t.Errorf("local mode: %+v", r)
+	}
+
+	// A failed read keeps the last answer.
+	f.gh.mu.Lock()
+	f.gh.modeErr = fmt.Errorf("HTTP 502")
+	f.gh.mu.Unlock()
+	q.watch.mu.Lock()
+	m := q.watch.modes["panyam/fake"]
+	m.at = m.at.Add(-2 * modeEvery)
+	q.watch.modes["panyam/fake"] = m
+	q.watch.mu.Unlock()
+	q.Scan()
+	if r := status(t, q, "panyam/fake"); !r.Watched {
+		t.Errorf("a GitHub hiccup unwatched the repo: %+v", r)
+	}
+
+	// With no answer to keep, it says why.
+	rescan(q)
+	if r := status(t, q, "panyam/fake"); r.Watched || r.ModeText() != "" || !strings.Contains(r.Why, "couldn't read CI_MODE: HTTP 502") {
+		t.Errorf("mode error: %+v", r)
+	}
+
+	gone := t.TempDir() + "/gone"
+	q.skip(Request{Dir: gone, Repo: "panyam/gone", SHA: pushMain(t, f, map[string]string{"n": "1"}), Kind: KindMain}, "test")
+	q.Scan()
+	if r := status(t, q, "panyam/gone"); r.Watched || r.Dir != "" || r.ModeText() != "" || !strings.Contains(r.Why, "no clone left") || !strings.Contains(r.Why, gone) {
+		t.Errorf("no clone: %+v", r)
+	}
+	if repos, _ := q.Repos(); repos[0].Repo != "panyam/gone" {
+		t.Errorf("Repos isn't newest run first: %+v", repos)
+	}
+}
