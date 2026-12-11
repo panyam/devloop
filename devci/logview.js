@@ -1,13 +1,15 @@
 // logRows renders a log as HTML rows, one per line, numbered from 1. Each number links to
 // #<anchor>:L<n> and each row has that id. SGR colour and weight codes become a-* classes,
 // other escape sequences are dropped, and a carriage return keeps only what follows it, as a
-// terminal would show a progress line.
-function logRows(text, anchor) {
+// terminal would show a progress line. To render a log in chunks of whole lines, pass the same
+// state object to each call: it carries the line count and the open colour to the next chunk.
+function logRows(text, anchor, state = {}) {
   const esc = s => s.replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"})[c]);
   const lines = text.replace(/\n$/, "").split("\n");
-  let style = {};
-  return lines.map((line, i) => {
-    const n = i + 1, id = anchor + ":L" + n;
+  state.n = state.n || 0;
+  let style = state.style || {};
+  const html = lines.map(line => {
+    const n = ++state.n, id = anchor + ":L" + n;
     line = line.replace(/\r+$/, "");
     if (line.includes("\r")) line = line.slice(line.lastIndexOf("\r") + 1);
     let html = "", open = false;
@@ -40,5 +42,7 @@ function logRows(text, anchor) {
     if (open) html += "</span>";
     return '<div class="ln" id="' + esc(id) + '"><a href="#' + esc(id) + '">' + n + "</a><span>" + html + "</span></div>";
   }).join("");
+  state.style = style;
+  return html;
 }
 if (typeof module !== "undefined") module.exports = { logRows };
