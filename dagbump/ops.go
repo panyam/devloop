@@ -712,8 +712,9 @@ type ReleaseOptions struct {
 	NextPatch bool
 	// NoForgeRelease pushes the tags but creates no GitHub or GitLab
 	// release and runs no post_release hooks, so workflows that start on a
-	// published release do not run. Workflows on a tag push still do.
-	// dagbump publish creates the release later.
+	// published release do not run. Workflows on a tag push still do. A
+	// direct npm publish waits too, with its login check. dagbump publish
+	// does both later.
 	NoForgeRelease bool
 
 	// generatedNotes marks notes dagbump wrote from git: they go on the
@@ -953,8 +954,12 @@ func (g *Graph) releaseNative(u *Unit, r *Runner, rp *ReleasePlan, notes string,
 				return errors.New(n.PolicyErr)
 			}
 		}
-		if err := checkNpmLogin(p, r, rp.Npm); err != nil {
-			return err
+		// A tag-only release leaves the publish, and the login it needs, to dagbump publish, so a
+		// CI worker with no npm login can tag.
+		if !opts.NoForgeRelease {
+			if err := checkNpmLogin(p, r, rp.Npm); err != nil {
+				return err
+			}
 		}
 	}
 
@@ -1210,6 +1215,12 @@ func (g *Graph) publishSteps(u *Unit, r *Runner, rp *ReleasePlan, notes string, 
 	// 8. publish to npm
 	switch u.NpmPublish() {
 	case "direct":
+		if opts.NoForgeRelease {
+			if len(rp.Npm) > 0 {
+				r.Note("npm packages publish at dagbump publish for %s", rp.Tags[0])
+			}
+			break
+		}
 		for _, n := range npmOrder(rp.Npm) {
 			if opts.Resume && npmHasVersion(n.Name, v) {
 				r.Note("%s@%s is already on npm", n.Name, strings.TrimPrefix(v, "v"))
