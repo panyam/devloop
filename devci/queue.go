@@ -272,6 +272,11 @@ func (q *Queue) Start(ctx context.Context) {
 		defer q.wg.Done()
 		q.backfillLinks()
 	}()
+	q.wg.Add(1)
+	go func() {
+		defer q.wg.Done()
+		logAPIUsage(ctx, 10*time.Minute)
+	}()
 }
 
 func (q *Queue) ctx() context.Context {

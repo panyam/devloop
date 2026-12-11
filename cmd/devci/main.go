@@ -165,7 +165,7 @@ func serve(cache, defaultRoot string, args []string) {
 	if err != nil {
 		log.Fatalf("devci: reading the GitHub App: %v", err)
 	}
-	q, err := devci.New(devci.Options{Root: *root, Workers: *workers, RunnerRoots: runnerRoots, Keep: *keep, App: app, URL: *url}, devci.GH{})
+	q, err := devci.New(devci.Options{Root: *root, Workers: *workers, RunnerRoots: runnerRoots, Keep: *keep, App: app, URL: *url}, devci.GH{App: app})
 	if err != nil {
 		log.Fatal(err)
 	}

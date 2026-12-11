@@ -38,7 +38,7 @@ func (s *appSetup) page(w http.ResponseWriter, r *http.Request) {
 		"url":                 "https://github.com/panyam/ci-actions",
 		"redirect_url":        strings.TrimRight(s.q.opts.URL, "/") + "/setup/github-app/callback",
 		"public":              false,
-		"default_permissions": map[string]string{"checks": "write", "metadata": "read"},
+		"default_permissions": appPermissions,
 		"default_events":      []string{},
 	})
 	var current map[string]any
@@ -101,8 +101,10 @@ var setupPage = template.Must(template.New("setup").Parse(`<!DOCTYPE html>
 {{with .Current}}<p>This daemon posts check runs as <a href="{{.html_url}}">{{.slug}}</a>. <a href="{{.html_url}}/installations/new">Install it on more repos</a>.</p>{{end}}
 <p>GitHub's Checks API takes only an App's token, so the daemon needs an App to post check runs:
 a step table, failed steps' logs and annotations on a PR, next to the ci/local status.</p>
-<p>The button asks GitHub to create a private App with checks: write and metadata: read, and no
-webhook. GitHub sends you back here, and the daemon saves the App's ID and private key under
+<p>The button asks GitHub to create a private App that can write check runs and read commits,
+pull requests, issues, statuses and Actions variables, with no webhook. The daemon reads GitHub
+with the App's token where the App is installed, so its polling doesn't use up your own rate
+limit. GitHub sends you back here, and the daemon saves the App's ID and private key under
 its root with mode 0600. Then install the App on the repos it should post to.</p>
 <form action="https://github.com/settings/apps/new?state={{.State}}" method="post">
 <input type="hidden" name="manifest" value="{{.Manifest}}">
@@ -115,3 +117,15 @@ var setupDone = template.Must(template.New("done").Parse(`<!DOCTYPE html>
 <p>The daemon posts check runs as it from the next run on. Now
 <a href="{{.HTMLURL}}/installations/new">install it on the repos</a> it should post to.</p>
 <p><a href="/">All runs</a></p></body></html>`))
+
+// appPermissions are the App's: checks: write for check runs, and read access to what the daemon
+// polls, so those reads draw on the App's rate limit instead of the user's (see GH.api).
+var appPermissions = map[string]string{
+	"checks":            "write",
+	"metadata":          "read",
+	"contents":          "read",
+	"pull_requests":     "read",
+	"issues":            "read",
+	"statuses":          "read",
+	"actions_variables": "read",
+}

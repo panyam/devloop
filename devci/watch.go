@@ -62,7 +62,8 @@ func (q *Queue) Scan() []Watched {
 		if !q.isLocal(w.Repo) {
 			continue
 		}
-		head, err := q.gh.BranchHead(w.Repo, w.Branch)
+		// git ls-remote costs no API call; this runs for every watched repo every minute.
+		head, err := remoteHead(w.Dir, w.Branch)
 		if err != nil || head == "" {
 			continue
 		}

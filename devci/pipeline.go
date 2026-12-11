@@ -55,8 +55,10 @@ type DAGNode struct {
 	Link   string `json:"link,omitempty"`
 }
 
-// pipelineEvery is how long a repo's pipeline is reused before git and GitHub are asked again.
-const pipelineEvery = time.Minute
+// pipelineEvery is how long a repo's pipeline is reused before git and GitHub are asked again. Each
+// refresh lists the repo's PRs and releases, for every watched repo, so a minute used up a fifth
+// of the hourly API limit.
+const pipelineEvery = 5 * time.Minute
 
 type pipelineCache struct {
 	mu    sync.Mutex

@@ -14,10 +14,12 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -34,6 +36,26 @@ type App struct {
 	mu       sync.Mutex
 	installs map[string]int64       // repo -> the App's installation on it
 	tokens   map[int64]installToken // installation -> its token
+	// missing holds when a repo was last found without the App, so reads there go to gh's login
+	// without asking GitHub again for missingEvery.
+	missing map[string]time.Time
+	denied  map[string]bool // "<repo> <kind>" already logged as lacking a permission
+}
+
+// missingEvery is how long a repo without the App is believed to stay without it.
+const missingEvery = 10 * time.Minute
+
+// noteDenied logs, once per repo and kind, that the App lacks a permission a read needs.
+func (a *App) noteDenied(repo, kind string, err error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.denied == nil {
+		a.denied = map[string]bool{}
+	}
+	if k := repo + " " + kind; !a.denied[k] {
+		a.denied[k] = true
+		log.Printf("devci: the GitHub App can't read %s for %s, so gh's login does: %v", kind, repo, err)
+	}
 }
 
 type installToken struct {
@@ -121,12 +143,19 @@ func (a *App) token(repo string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if at, ok := a.missing[repo]; ok && time.Since(at) < missingEvery {
+		return "", fmt.Errorf("the App isn't installed on %s", repo)
+	}
 	id, ok := a.installs[repo]
 	if !ok {
 		var inst struct {
 			ID int64 `json:"id"`
 		}
 		if err := a.call("Bearer "+jwt, "GET", "/repos/"+repo+"/installation", nil, &inst); err != nil {
+			if a.missing == nil {
+				a.missing = map[string]time.Time{}
+			}
+			a.missing[repo] = time.Now()
 			return "", fmt.Errorf("the App isn't installed on %s: %w", repo, err)
 		}
 		id = inst.ID
@@ -157,6 +186,7 @@ func (a *App) Do(repo, method, path string, body, out any) error {
 }
 
 func (a *App) call(auth, method, path string, body, out any) error {
+	apiUsage.add("App "+method+" "+appKind(path), "app")
 	api, client := a.API, a.Client
 	if api == "" {
 		api = "https://api.github.com"
@@ -197,4 +227,17 @@ func (a *App) call(auth, method, path string, body, out any) error {
 		return json.Unmarshal(b, out)
 	}
 	return nil
+}
+
+// appKind names an App API path for APIUsage without its IDs.
+func appKind(path string) string {
+	switch {
+	case strings.HasSuffix(path, "/installation"):
+		return "installation"
+	case strings.HasSuffix(path, "/access_tokens"):
+		return "access_tokens"
+	case strings.Contains(path, "/check-runs"):
+		return "check-runs"
+	}
+	return path
 }
