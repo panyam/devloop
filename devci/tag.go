@@ -87,29 +87,37 @@ func (q *Queue) tagNextResult(ctx context.Context, j *Job) TagResult {
 	}
 
 	newHead, err := remoteHead(dir, j.Branch)
-	if err != nil || newHead == j.SHA {
-		res.Note = "make tag-next pushed no version commit"
+	if err != nil {
+		res.Note = "couldn't read origin's " + j.Branch + " after make tag-next: " + err.Error()
 		return res
 	}
 	git(dir, "fetch", "-q", "--tags", "origin", j.Branch)
-	res.Commit = newHead
-	// The version tag can sit below the new head: oneauth's release pushes a second commit that
-	// restores in-repo replaces.
-	pushed, _ := git(dir, "rev-list", j.SHA+".."+newHead)
-	for _, c := range strings.Fields(pushed) {
+	// The tag can be on the green commit itself, in a repo with no version file, or below the new
+	// head: oneauth's release pushes a second commit that restores in-repo replaces. The checks
+	// above returned if the green commit had a version tag already, so any there now is new.
+	commits := []string{j.SHA}
+	if newHead != j.SHA {
+		pushed, _ := git(dir, "rev-list", j.SHA+".."+newHead)
+		commits = append(commits, strings.Fields(pushed)...)
+	}
+	for _, c := range commits {
 		for _, t := range tagsAt(dir, c) {
 			if versionTag.MatchString(t) {
 				res.Tags = append(res.Tags, t)
 			}
 		}
 	}
-	if len(res.Tags) == 0 {
+	res.Commit = newHead
+	switch {
+	case len(res.Tags) > 0:
+	case newHead == j.SHA:
+		res.Commit, res.Note = "", "make tag-next tagged nothing; its log says why"
+	default:
 		res.Note = "make tag-next pushed " + short(newHead) + " without a version tag"
 	}
 	return res
 }
 
-// remoteHead reads the branch's commit on origin.
 func remoteHead(dir, branch string) (string, error) {
 	out, err := git(dir, "ls-remote", "origin", "refs/heads/"+branch)
 	if err != nil {

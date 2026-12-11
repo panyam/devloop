@@ -153,3 +153,42 @@ func TestTagNextWhenTheRunsFolderIsGone(t *testing.T) {
 		t.Fatalf("tag result = %+v, want v1.0.1 from the clone", res)
 	}
 }
+
+// A repo with no version file, such as templar, gets its tag on the green commit itself, and
+// tag-next pushes no new commit.
+func TestTagNextTagsTheGreenCommit(t *testing.T) {
+	f := newFixture(t)
+	t.Setenv("PINNED_LOG", t.TempDir()+"/pinned.log")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	q := f.queue(ctx, Options{})
+	known(t, f, q)
+	f.gh.modes["panyam/fake"] = "local"
+
+	pushMain(t, f, map[string]string{"code": "0", "scripts/local-ci": pinned, "Makefile": "tag-next:\n\tgit tag v1.0.1\n\tgit push -q origin v1.0.1\n"})
+	q.Scan()
+	j := mainJobs(q)[0]
+	res := waitTagged(t, q, j.ID)
+	if strings.Join(res.Tags, " ") != "v1.0.1" || res.Commit != j.SHA || res.Note != "" {
+		t.Fatalf("tag result = %+v, want v1.0.1 on %s", res, short(j.SHA))
+	}
+}
+
+// tag-next exits 0 without tagging when nothing is unreleased, as when a release already took
+// the commit. The note says that, not that a version commit is missing.
+func TestTagNextWithNothingToTag(t *testing.T) {
+	f := newFixture(t)
+	t.Setenv("PINNED_LOG", t.TempDir()+"/pinned.log")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	q := f.queue(ctx, Options{})
+	known(t, f, q)
+	f.gh.modes["panyam/fake"] = "local"
+
+	pushMain(t, f, map[string]string{"code": "0", "scripts/local-ci": pinned, "Makefile": "tag-next:\n\t@echo nothing to tag\n"})
+	q.Scan()
+	res := waitTagged(t, q, mainJobs(q)[0].ID)
+	if len(res.Tags) != 0 || res.Note != "make tag-next tagged nothing; its log says why" {
+		t.Fatalf("tag result = %+v", res)
+	}
+}
