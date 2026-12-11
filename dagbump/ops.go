@@ -30,6 +30,9 @@ func Preflight(p *Project, pull bool) error {
 	if p.Dirty {
 		return fmt.Errorf("%s has uncommitted changes in %s", p.Name, CompactPath(p.Dir))
 	}
+	if p.Branch == "" && p.Spec != nil && p.Spec.DetachedAs != "" {
+		return fmt.Errorf("%s's detached HEAD isn't origin/%s; fetch, or check out origin's head of %s", p.Name, p.Spec.DetachedAs, p.Spec.DetachedAs)
+	}
 	if p.Branch != p.DefaultBranch {
 		return fmt.Errorf("%s is on branch %q; switch %s to %q first", p.Name, p.Branch, CompactPath(p.Dir), p.DefaultBranch)
 	}

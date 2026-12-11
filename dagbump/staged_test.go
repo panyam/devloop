@@ -2,6 +2,7 @@ package dagbump
 
 import (
 	"bytes"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -220,5 +221,50 @@ func TestPublishOlderTagAndRefusals(t *testing.T) {
 	}
 	if _, err := f.publish(t, "v9.9.9"); err == nil || !strings.Contains(err.Error(), "no tag at v9.9.9") {
 		t.Errorf("missing tag: err = %v", err)
+	}
+}
+
+// A CI runner releases from a worktree detached at the green commit, since the clone has the
+// default branch checked out already.
+func TestReleaseFromDetachedHead(t *testing.T) {
+	f := newPRFixture(t)
+	wt := filepath.Join(t.TempDir(), "wt")
+	sh(t, f.dir, "git worktree add -q --detach "+wt+" origin/main")
+	detached := func(as string) (*Graph, *Unit) {
+		m := &Manifest{path: f.m.path, IgnoreCommits: defaultIgnoreCommits,
+			Projects: []*ProjectSpec{{Name: "base", Path: wt, DetachedAs: as}}}
+		g, err := BuildGraph(m)
+		must(t, err)
+		u, err := g.Get("base")
+		must(t, err)
+		u.Project.Remote = "github.com/acme/base"
+		return g, u
+	}
+
+	if _, u := detached(""); Preflight(u.Project, true) == nil {
+		t.Fatal("a detached HEAD without DetachedAs passed preflight")
+	}
+
+	g, u := detached("main")
+	must(t, Preflight(u.Project, true))
+	rp, err := g.Release(u, &Runner{Out: &bytes.Buffer{}}, ReleaseOptions{NextPatch: true, NoForgeRelease: true})
+	must(t, err)
+	if rp == nil || rp.Version != "v0.1.1" {
+		t.Fatalf("plan = %+v, want v0.1.1", rp)
+	}
+	if got := gitOut(t, f.bare, "tag", "-l", "v0.1.1"); got != "v0.1.1" {
+		t.Errorf("v0.1.1 isn't on origin: %q", got)
+	}
+	if head, tagged := gitOut(t, f.bare, "rev-parse", "main"), gitOut(t, f.bare, "rev-parse", "v0.1.1^{commit}"); head != tagged {
+		t.Errorf("origin's main is %s, not the tagged commit %s", head, tagged)
+	}
+
+	// origin moves on, and the worktree's HEAD is now behind it.
+	sh(t, f.dir, "git fetch -q origin && git merge -q --ff-only origin/main")
+	commitFile(t, f.dir, "g.go", "fix: another")
+	sh(t, f.dir, "git push -q origin main && git fetch -q origin")
+	sh(t, wt, "git checkout -q --detach v0.1.1")
+	if _, u := detached("main"); Preflight(u.Project, false) == nil || !strings.Contains(Preflight(u.Project, false).Error(), "isn't origin/main") {
+		t.Errorf("a HEAD behind origin/main: preflight = %v", Preflight(u.Project, false))
 	}
 }

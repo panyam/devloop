@@ -61,6 +61,9 @@ type ProjectSpec struct {
 	Kind      string   `yaml:"kind,omitempty"`
 	DependsOn []string `yaml:"depends_on,omitempty"`
 	Skip      bool     `yaml:"skip,omitempty"`
+	// DetachedAs lets a clone whose HEAD is detached at origin/<DetachedAs> count as on that
+	// branch, as in a CI runner's worktree. release --branch sets it; the manifest never does.
+	DetachedAs string `yaml:"-"`
 }
 
 // ToolsConfig picks the tool per ecosystem. In the manifest it is the

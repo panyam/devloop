@@ -80,7 +80,7 @@ func loadGraph() (*dagbump.Graph, error) {
 // loadGraphFor loads the graph for a command aimed at one project. With no
 // name it uses the repo holding the current folder, adding it to the
 // in-memory manifest when it is not listed (or when there is no manifest).
-func loadGraphFor(name string) (*dagbump.Graph, string, error) {
+func loadGraphFor(name, detachedAs string) (*dagbump.Graph, string, error) {
 	m, err := loadManifest(false)
 	if err != nil {
 		return nil, "", err
@@ -102,6 +102,9 @@ func loadGraphFor(name string) (*dagbump.Graph, string, error) {
 		}
 	} else if !m.Exists() {
 		return nil, "", fmt.Errorf("no manifest at %s; run `dagbump discover <roots> --write`", manifestPath)
+	}
+	if s := m.Find(name); s != nil {
+		s.DetachedAs = detachedAs
 	}
 	g, err := dagbump.BuildGraph(m)
 	return g, name, err
@@ -350,7 +353,7 @@ and a verify-submodule-deps hook when the Makefile has that target. Review it,
 then replace the repo's make tag / tag-push / bump-root with dagbump release.`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			g, name, err := loadGraphFor(optArg(args))
+			g, name, err := loadGraphFor(optArg(args), "")
 			if err != nil {
 				return err
 			}
@@ -990,7 +993,7 @@ func contextCmd() *cobra.Command {
 		Short: "Change set since the last release, for writing notes",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			g, name, err := loadGraphFor(optArg(args))
+			g, name, err := loadGraphFor(optArg(args), "")
 			if err != nil {
 				return err
 			}
@@ -1036,8 +1039,8 @@ func contextCmd() *cobra.Command {
 
 // prepare loads the graph, fetches dependency tags, preflights the project
 // and reloads, so the run sees the latest tags and a synced clone.
-func prepare(arg string, dryRun bool) (*dagbump.Graph, *dagbump.Unit, error) {
-	g, name, err := loadGraphFor(arg)
+func prepare(arg string, dryRun bool, detachedAs string) (*dagbump.Graph, *dagbump.Unit, error) {
+	g, name, err := loadGraphFor(arg, detachedAs)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1068,7 +1071,7 @@ modules, npm view for packages, since CI publishes can take minutes. With no
 argument it updates the repo holding the current folder.`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			g, u, err := prepare(optArg(args), dryRun)
+			g, u, err := prepare(optArg(args), dryRun, "")
 			if err != nil {
 				return err
 			}
@@ -1097,6 +1100,7 @@ argument it updates the repo holding the current folder.`,
 
 func releaseCmd() *cobra.Command {
 	var ignoreWindow bool
+	var branch string
 	var dryRun bool
 	var opts dagbump.ReleaseOptions
 	var pr func() *dagbump.PROptions
@@ -1135,7 +1139,7 @@ notes (the tag annotation) from git, then runs steps 8 and 9, skipping a
 package npm already serves.`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			g, u, err := prepare(optArg(args), dryRun)
+			g, u, err := prepare(optArg(args), dryRun, branch)
 			if err != nil {
 				return err
 			}
@@ -1167,6 +1171,7 @@ package npm already serves.`,
 	c.Flags().BoolVar(&dryRun, "dry-run", false, "print the steps only")
 	c.Flags().StringVar(&opts.Bump, "bump", "", "patch, minor or major")
 	c.Flags().StringVar(&opts.Version, "version", "", "explicit version instead of --bump")
+	c.Flags().StringVar(&branch, "branch", "", "treat a detached HEAD at origin/BRANCH as on BRANCH, as in a CI runner's worktree (devci's make tag-next passes $LOCAL_CI_BRANCH)")
 	c.Flags().BoolVar(&opts.NextPatch, "next-patch", false, "release the next patch version, or exit 0 doing nothing when there is nothing unreleased")
 	c.Flags().StringVar(&opts.Notes, "notes", "", "release-notes file: marker tag annotation and GitHub release body")
 	c.Flags().StringSliceVar(&opts.Only, "only", nil, "tag only these modules (folders) and the unit's modules that require them")
@@ -1199,7 +1204,7 @@ is left alone. With no argument it publishes the repo holding the current
 folder.`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			g, u, err := prepare(optArg(args), dryRun)
+			g, u, err := prepare(optArg(args), dryRun, "")
 			if err != nil {
 				return err
 			}
