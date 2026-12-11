@@ -403,7 +403,8 @@ func (q *Queue) land(ctx context.Context, j *Job) {
 		}
 		// make tag-next's push reaches here through the pre-push hook, before the watcher sees it.
 		if j.Kind != KindHeavy {
-			if base, ok := q.releaseOnly(j.Repo, j.Dir, j.SHA, j.Branch); ok {
+			// tag-next pushes from devci's own worktree, which is gone by now.
+			if base, ok := q.releaseOnly(j.Repo, q.cloneFor(j.Repo, j.Dir), j.SHA, j.Branch); ok {
 				why := releaseOnlyWhy(base)
 				q.finish(j, Skipped, why)
 				q.post(j, "success", why)

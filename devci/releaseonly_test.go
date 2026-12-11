@@ -27,6 +27,26 @@ func TestReleaseCommitsSkip(t *testing.T) {
 		t.Errorf("statuses = %q, want success on %s", got, short(head))
 	}
 
+	// make tag-next pushes from devci's own worktree, which is removed before the run lands.
+	wt := f.root + "-tagwt"
+	run(t, f.clone, "git", "worktree", "add", "-q", "--detach", wt, head)
+	run(t, wt, "git", "commit", "-q", "--allow-empty", "-m", "release: v1.0.2")
+	again := run(t, wt, "git", "rev-parse", "HEAD")
+	f.gh.mu.Lock()
+	f.gh.missing[again] = true
+	f.gh.mu.Unlock()
+	queued, err := q.Enqueue(Request{Dir: wt, Repo: "panyam/fake", SHA: again, Branch: "main", Runner: f.runner})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run(t, f.clone, "git", "worktree", "remove", "--force", wt)
+	f.gh.mu.Lock()
+	delete(f.gh.missing, again)
+	f.gh.mu.Unlock()
+	if j := waitFor(t, q, queued.ID, Skipped, Passed, Failed); j.State != Skipped {
+		t.Errorf("a release commit pushed from a removed worktree: %s %q, want skipped", j.State, j.Err)
+	}
+
 	// The same kind of commit on a branch runs: only make tag-next's push to main skips.
 	run(t, f.clone, "git", "checkout", "-q", "-b", "feature")
 	run(t, f.clone, "git", "commit", "-q", "--allow-empty", "-m", "release: on a branch")

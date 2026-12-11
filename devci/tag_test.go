@@ -111,3 +111,45 @@ func TestTagNextLeavesAlone(t *testing.T) {
 		t.Errorf("a repo without tag-next: %+v", res)
 	}
 }
+
+// oneauth's release pushes the tagged version commit, then a commit restoring in-repo replaces,
+// so the version tag sits below origin's new head.
+func TestTagNextFindsATagBelowTheHead(t *testing.T) {
+	f := newFixture(t)
+	t.Setenv("PINNED_LOG", t.TempDir()+"/pinned.log")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	q := f.queue(ctx, Options{})
+	known(t, f, q)
+	f.gh.modes["panyam/fake"] = "local"
+
+	twoCommits := "tag-next:\n\tgit commit -q --allow-empty -m 'release: v1.0.1'\n\tgit tag v1.0.1\n" +
+		"\tgit commit -q --allow-empty -m 'release: restore in-repo replaces after v1.0.1'\n\tgit push -q origin HEAD:$(LOCAL_CI_BRANCH) v1.0.1\n"
+	pushMain(t, f, map[string]string{"code": "0", "scripts/local-ci": pinned, "Makefile": twoCommits})
+	q.Scan()
+	j := mainJobs(q)[0]
+	res := waitTagged(t, q, j.ID)
+	head, _ := remoteHead(f.clone, "main")
+	if strings.Join(res.Tags, " ") != "v1.0.1" || res.Commit != head || res.Note != "" {
+		t.Fatalf("tag result = %+v, origin main at %s", res, head)
+	}
+}
+
+// A main run's folder can be a worktree that's gone by the time tag-next runs, such as the
+// worktree a branch was pushed from. tag-next uses another clone of the repo then.
+func TestTagNextWhenTheRunsFolderIsGone(t *testing.T) {
+	f := newFixture(t)
+	t.Setenv("PINNED_LOG", t.TempDir()+"/pinned.log")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	q := f.queue(ctx, Options{})
+	known(t, f, q)
+
+	sha := pushMain(t, f, map[string]string{"code": "0", "scripts/local-ci": pinned, "Makefile": tagNextMakefile})
+	gone := t.TempDir() + "/gone"
+	j := Job{Request: Request{Dir: gone, Repo: "panyam/fake", SHA: sha, Branch: "main", Kind: KindMain}, ID: 99, Artifacts: t.TempDir()}
+	res := q.tagNextResult(ctx, &j)
+	if strings.Join(res.Tags, " ") != "v1.0.1" || res.Note != "" {
+		t.Fatalf("tag result = %+v, want v1.0.1 from the clone", res)
+	}
+}
