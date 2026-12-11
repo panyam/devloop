@@ -1,5 +1,15 @@
 # Devloop Release Notes
 
+## [v0.8.2] - 2026-12-10
+
+A patch release for devci's `make tag-next`, after the first real runs in massrelay and oneauth.
+
+Fixed
+- devci skipped CI on a release commit only when the folder it was pushed from still existed. `tag-next` pushes from devci's own worktree, which is gone by the time the run lands, so massrelay's version commit ran full CI. The skip and `tag-next` now use another clone when a run's folder is gone (PR 105).
+- The tag result finds a version tag below the new head, as oneauth's release leaves it, instead of saying no version tag was pushed (PR 105).
+
+Run `devci install` after updating.
+
 ## [v0.8.1] - 2026-12-10
 
 A patch release so devci can tag each green merge with `make tag-next`.
