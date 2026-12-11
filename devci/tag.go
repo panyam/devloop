@@ -36,15 +36,20 @@ func (q *Queue) tagNext(ctx context.Context, j *Job) {
 }
 
 func (q *Queue) tagNextResult(ctx context.Context, j *Job) TagResult {
-	head, err := remoteHead(j.Dir, j.Branch)
+	// The run's folder can be a worktree that's gone, such as the one a branch was pushed from.
+	dir := q.cloneFor(j.Repo, j.Dir)
+	if dir == "" {
+		return TagResult{Note: "no clone of " + j.Repo + " here any more"}
+	}
+	head, err := remoteHead(dir, j.Branch)
 	if err != nil {
 		return TagResult{Note: "couldn't read origin's " + j.Branch + ": " + err.Error()}
 	}
 	if head != j.SHA {
 		return TagResult{Note: fmt.Sprintf("%s moved on to %s, which gets its own run", j.Branch, short(head))}
 	}
-	git(j.Dir, "fetch", "-q", "--tags", "origin")
-	for _, t := range tagsAt(j.Dir, j.SHA) {
+	git(dir, "fetch", "-q", "--tags", "origin")
+	for _, t := range tagsAt(dir, j.SHA) {
 		if versionTag.MatchString(t) {
 			return TagResult{Note: "already tagged " + t}
 		}
@@ -52,10 +57,10 @@ func (q *Queue) tagNextResult(ctx context.Context, j *Job) TagResult {
 
 	wt := filepath.Join(q.opts.Root, "wt", strings.ReplaceAll(j.Repo, "/", "_"), fmt.Sprintf("%d-%s-tag", j.ID, short(j.SHA)))
 	_ = os.RemoveAll(wt)
-	if out, err := git(j.Dir, "worktree", "add", "-q", "--detach", wt, j.SHA); err != nil {
+	if out, err := git(dir, "worktree", "add", "-q", "--detach", wt, j.SHA); err != nil {
 		return TagResult{Note: "couldn't check out " + short(j.SHA) + ": " + strings.TrimSpace(out)}
 	}
-	defer git(j.Dir, "worktree", "remove", "--force", wt)
+	defer git(dir, "worktree", "remove", "--force", wt)
 	if exec.Command("make", "-C", wt, "-n", "tag-next").Run() != nil {
 		return TagResult{Note: "no make tag-next at " + short(j.SHA)}
 	}
@@ -81,16 +86,21 @@ func (q *Queue) tagNextResult(ctx context.Context, j *Job) TagResult {
 		return res
 	}
 
-	newHead, err := remoteHead(j.Dir, j.Branch)
+	newHead, err := remoteHead(dir, j.Branch)
 	if err != nil || newHead == j.SHA {
 		res.Note = "make tag-next pushed no version commit"
 		return res
 	}
-	git(j.Dir, "fetch", "-q", "--tags", "origin", j.Branch)
+	git(dir, "fetch", "-q", "--tags", "origin", j.Branch)
 	res.Commit = newHead
-	for _, t := range tagsAt(j.Dir, newHead) {
-		if versionTag.MatchString(t) {
-			res.Tags = append(res.Tags, t)
+	// The version tag can sit below the new head: oneauth's release pushes a second commit that
+	// restores in-repo replaces.
+	pushed, _ := git(dir, "rev-list", j.SHA+".."+newHead)
+	for _, c := range strings.Fields(pushed) {
+		for _, t := range tagsAt(dir, c) {
+			if versionTag.MatchString(t) {
+				res.Tags = append(res.Tags, t)
+			}
 		}
 	}
 	if len(res.Tags) == 0 {
