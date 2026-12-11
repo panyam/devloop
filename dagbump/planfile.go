@@ -168,11 +168,7 @@ func presetHashes(p *Project) map[string]string {
 }
 
 func headOf(p *Project) (string, error) {
-	ref := p.DefaultBranch
-	if _, err := git(p.Dir, "rev-parse", "-q", "--verify", "refs/heads/"+ref); err != nil {
-		ref = "HEAD"
-	}
-	return git(p.Dir, "rev-parse", "--short=12", ref)
+	return git(p.Dir, "rev-parse", "--short=12", p.branchRef())
 }
 
 // LoadPlanFile reads a plan file.
