@@ -1,6 +1,7 @@
 package devci
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"slices"
@@ -123,5 +124,30 @@ func TestHistorySeedsAndRecovers(t *testing.T) {
 		for _, a := range aside {
 			os.Remove(a)
 		}
+	}
+}
+
+func TestQueueRecordsFinishedRuns(t *testing.T) {
+	f := newFixture(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	q := f.queue(ctx, Options{})
+	t.Cleanup(cancel)
+	j := waitFor(t, q, f.enqueue(q, f.commit("feature", map[string]string{"code": "0"}), "feature").ID, Passed)
+	if q.history == nil {
+		t.Fatal("the queue has no history")
+	}
+	if ms, of, err := q.history.Median("panyam/fake", "build", j.ID+1); err != nil || ms != 1000 || of != 1 {
+		t.Errorf("Median(build) = %d of %d, %v; want 1000 of 1", ms, of, err)
+	}
+	cancel()
+	q.Wait()
+
+	// With state.json gone, a new daemon still numbers runs after the history's.
+	os.Remove(filepath.Join(f.root, "state.json"))
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	q2 := f.queue(ctx2, Options{})
+	t.Cleanup(cancel2)
+	if next := f.enqueue(q2, f.commit("feature", map[string]string{"code": "0"}), "feature").ID; next != j.ID+1 {
+		t.Errorf("the next run is #%d, want #%d", next, j.ID+1)
 	}
 }

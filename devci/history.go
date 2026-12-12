@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"time"
 
@@ -37,6 +38,9 @@ const medianOf = 30
 // seed's finished runs, reading their steps from their logs. When the file fails SQLite's
 // integrity check, it moves the file aside as <path>.corrupt-<time> and does the same.
 func openHistory(path string, seed []Job) (*History, error) {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return nil, err
+	}
 	_, statErr := os.Stat(path)
 	fresh := os.IsNotExist(statErr)
 	h, err := openDB(path)
