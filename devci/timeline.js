@@ -15,9 +15,9 @@ function timelineHTML(steps, start, end) {
   }).join("");
 }
 
-// fmtDur writes ms as 42s or 2m30s, rounded down to the second.
+// fmtDur writes ms as 42s or 2m30s, to the nearest second.
 function fmtDur(ms) {
-  const s = Math.floor(ms / 1000);
+  const s = Math.round(ms / 1000);
   return s < 60 ? s + "s" : Math.floor(s / 60) + "m" + (s % 60) + "s";
 }
 if (typeof module !== "undefined") module.exports = { timelineHTML, fmtDur };
