@@ -30,7 +30,7 @@ type Step struct {
 	Ended   time.Time `json:"ended,omitzero"`
 	// MedianMS is the step's median time over its repo's recent runs where it passed, and
 	// MedianOf how many runs that covers (see History.Median). Steps fills neither.
-	MedianMS int64 `json:"median_ms,omitempty"`
+	MedianMS int64 `json:"median_ms"`
 	MedianOf int   `json:"median_of,omitempty"`
 }
 
