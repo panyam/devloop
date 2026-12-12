@@ -4,8 +4,8 @@ The daemon's package is here; the CLI is `cmd/devci`. User docs, and the contrac
 panyam/ci-actions's hook, are in `cmd/devci/README.md`. Update that README with any flag,
 endpoint or behaviour change. Issue numbers before the move (#39 to #56) are ci-actions issues.
 
-- Standard library only. Keep it that way unless a ticket decides otherwise (SQLite is
-  panyam/ci-actions#56).
+- Standard library only, apart from `modernc.org/sqlite` for `runs.db` (#96). Add no other
+  dependency unless a ticket decides it.
 - GitHub sits behind the `GitHub` interface in `queue.go` (fake: `fakeGH` in `queue_test.go`).
   The App's REST calls go to `App.API`, which tests point at `httptest`.
 - Job kinds: push (the hook's runner, allowlisted), main (the watcher's, runs the commit's
