@@ -157,7 +157,7 @@ func Handler(q *Queue) http.Handler {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(Steps(j))
+		json.NewEncoder(w).Encode(q.stepsWithMedians(j))
 	})
 	mux.HandleFunc("GET /runs/{id}/release", func(w http.ResponseWriter, r *http.Request) {
 		j, ok := jobFor(q, w, r)
@@ -412,7 +412,7 @@ type runView struct {
 }
 
 func newRunView(q *Queue, j Job) *runView {
-	v := &runView{Job: j, Steps: Steps(j), Files: files(j), Release: q.Release(j), Pipe: q.PipelineFor(j.Repo, j.SHA)}
+	v := &runView{Job: j, Steps: q.stepsWithMedians(j), Files: files(j), Release: q.Release(j), Pipe: q.PipelineFor(j.Repo, j.SHA)}
 	v.CanOpenPR = canOpenPR(j, defaultBranch(q.cloneFor(j.Repo, j.Dir)))
 	for _, o := range q.Jobs() {
 		if o.Kind == KindHeavy && o.Repo == j.Repo && o.SHA == j.SHA && o.ID != j.ID {
@@ -520,6 +520,7 @@ func follow(w http.ResponseWriter, r *http.Request, open func() (*os.File, error
 
 var funcs = template.FuncMap{
 	"short": short,
+	"ms":    fmtMS,
 	"ago": func(t time.Time) string {
 		if t.IsZero() {
 			return ""
@@ -754,7 +755,7 @@ var runPage = template.Must(template.New("run").Funcs(funcs).Funcs(template.Func
 <a href="#summary" data-pane="summary">Summary</a>
 <a href="#output" data-pane="output">Run output</a>
 <div class="side-head">Steps</div>
-<div id="step-nav">{{range .Steps}}<a href="#{{.Name}}" data-pane="step" data-step="{{.Name}}" data-log="{{.Log}}" data-details="{{.Details}}" class="{{if .Running}}running{{else if .Passed}}passed{{else}}failed{{end}}" title="{{.Name}}"><span class="mark">{{if .Running}}●{{else if .Passed}}✓{{else}}✗{{end}}</span><span class="nm">{{.Name}}</span><span class="dur">{{.Duration}}</span></a>
+<div id="step-nav">{{range .Steps}}<a href="#{{.Name}}" data-pane="step" data-step="{{.Name}}" data-log="{{.Log}}" data-details="{{.Details}}" class="{{if .Running}}running{{else if .Passed}}passed{{else}}failed{{end}}" title="{{.Name}}"><span class="mark">{{if .Running}}●{{else if .Passed}}✓{{else}}✗{{end}}</span><span class="nm">{{.Name}}</span><span class="dur"{{if .MedianOf}} title="median {{ms .MedianMS}} of {{.MedianOf}} runs"{{end}}>{{.Duration}}</span></a>
 {{else}}<p class="none">No steps yet.</p>{{end}}</div>
 </nav>
 <main>
@@ -780,11 +781,12 @@ var runPage = template.Must(template.New("run").Funcs(funcs).Funcs(template.Func
 {{end}}
 <div id="timeline-wrap" hidden><h2>Timeline</h2><div id="timeline"></div></div>
 <h2>Steps</h2>
-<table id="steps"><tr><th>Step</th><th>Result</th><th>Details</th><th>Log</th></tr>
+<table id="steps"><tr><th>Step</th><th>Result</th><th>Details</th><th>Median</th><th>Log</th></tr>
 {{range .Steps}}<tr><td><a href="#{{.Name}}">{{.Name}}</a></td>
 <td class="{{if .Running}}running{{else if .Passed}}passed{{else}}failed{{end}}">{{if .Running}}running{{else if .Passed}}pass{{else}}FAIL{{end}}</td><td>{{.Details}}</td>
+<td class="median">{{if .MedianOf}}{{ms .MedianMS}} of {{.MedianOf}}{{end}}</td>
 <td>{{if .Log}}<a href="/runs/{{$.ID}}/files/{{.Log}}">{{.Log}}</a>{{end}}</td></tr>
-{{else}}<tr><td colspan="4">No steps yet. A step is a <code>ci: &lt;step&gt; pass|FAIL, &lt;details&gt;</code> line.</td></tr>{{end}}
+{{else}}<tr><td colspan="5">No steps yet. A step is a <code>ci: &lt;step&gt; pass|FAIL, &lt;details&gt;</code> line.</td></tr>{{end}}
 </table>
 <h2>GitHub checks</h2>
 <p>GitHub's own results for this commit. A release's heavy jobs (CodeQL, images, docs, conformance) run on its tag and show here once the release is published.</p>

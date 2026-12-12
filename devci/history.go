@@ -198,3 +198,24 @@ func (h *History) Median(repo, step string, before int) (ms int64, of int, err e
 	}
 	return (ds[n/2-1] + ds[n/2]) / 2, n, rows.Err()
 }
+
+// stepsWithMedians is Steps with each step's median time from the history, over runs before j.
+func (q *Queue) stepsWithMedians(j Job) []Step {
+	steps := Steps(j)
+	if q.history == nil {
+		return steps
+	}
+	for i := range steps {
+		steps[i].MedianMS, steps[i].MedianOf, _ = q.history.Median(j.Repo, steps[i].Name, j.ID)
+	}
+	return steps
+}
+
+// fmtMS writes ms as 42s or 2m30s, rounded down to the second, as timeline.js's fmtDur does.
+func fmtMS(ms int64) string {
+	s := ms / 1000
+	if s < 60 {
+		return fmt.Sprintf("%ds", s)
+	}
+	return fmt.Sprintf("%dm%ds", s/60, s%60)
+}

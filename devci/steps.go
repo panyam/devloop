@@ -28,6 +28,10 @@ type Step struct {
 	// log's .times sidecar. Runs from before the sidecar, and steps with no start line, lack them.
 	Started time.Time `json:"started,omitzero"`
 	Ended   time.Time `json:"ended,omitzero"`
+	// MedianMS is the step's median time over its repo's recent runs where it passed, and
+	// MedianOf how many runs that covers (see History.Median). Steps fills neither.
+	MedianMS int64 `json:"median_ms,omitempty"`
+	MedianOf int   `json:"median_of,omitempty"`
 }
 
 var leadingDuration = regexp.MustCompile(`^(?:\d+(?:\.\d+)?ms|(?:\d+h)?(?:\d+m)?(?:\d+(?:\.\d+)?s)?)\b`)

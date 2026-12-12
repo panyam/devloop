@@ -2,9 +2,15 @@ package devci
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -149,5 +155,35 @@ func TestQueueRecordsFinishedRuns(t *testing.T) {
 	t.Cleanup(cancel2)
 	if next := f.enqueue(q2, f.commit("feature", map[string]string{"code": "0"}), "feature").ID; next != j.ID+1 {
 		t.Errorf("the next run is #%d, want #%d", next, j.ID+1)
+	}
+}
+
+func TestRunPageShowsStepMedians(t *testing.T) {
+	f := newFixture(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	q := f.queue(ctx, Options{})
+	t.Cleanup(cancel)
+	waitFor(t, q, f.enqueue(q, f.commit("a", map[string]string{"code": "0"}), "a").ID, Passed)
+	j := waitFor(t, q, f.enqueue(q, f.commit("b", map[string]string{"code": "0"}), "b").ID, Passed)
+	srv := httptest.NewServer(Handler(q))
+	defer srv.Close()
+
+	resp, err := http.Get(fmt.Sprintf("%s/runs/%d/steps", srv.URL, j.ID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var steps []Step
+	json.NewDecoder(resp.Body).Decode(&steps)
+	resp.Body.Close()
+	if len(steps) != 1 || steps[0].MedianMS != 1000 || steps[0].MedianOf != 1 {
+		t.Errorf("/steps = %+v, want build's median 1000ms of 1", steps)
+	}
+	resp, _ = http.Get(fmt.Sprintf("%s/runs/%d", srv.URL, j.ID))
+	b, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	for _, want := range []string{`<th>Median</th>`, `<td class="median">1s of 1</td>`, `title="median 1s of 1 runs"`} {
+		if !strings.Contains(string(b), want) {
+			t.Errorf("run page lacks %q", want)
+		}
 	}
 }
