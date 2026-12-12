@@ -211,9 +211,9 @@ func (q *Queue) stepsWithMedians(j Job) []Step {
 	return steps
 }
 
-// fmtMS writes ms as 42s or 2m30s, rounded down to the second, as timeline.js's fmtDur does.
+// fmtMS writes ms as 42s or 2m30s, to the nearest second, as timeline.js's fmtDur does.
 func fmtMS(ms int64) string {
-	s := ms / 1000
+	s := (ms + 500) / 1000
 	if s < 60 {
 		return fmt.Sprintf("%ds", s)
 	}

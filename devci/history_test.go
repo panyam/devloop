@@ -187,3 +187,11 @@ func TestRunPageShowsStepMedians(t *testing.T) {
 		}
 	}
 }
+
+func TestFmtMSMatchesTimelineJS(t *testing.T) {
+	for ms, want := range map[int64]string{0: "0s", 499: "0s", 500: "1s", 1950: "2s", 59000: "59s", 59600: "1m0s", 3723000: "62m3s"} {
+		if got := fmtMS(ms); got != want {
+			t.Errorf("fmtMS(%d) = %q, want %q", ms, got, want)
+		}
+	}
+}
