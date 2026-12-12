@@ -30,5 +30,5 @@ test("a step too short to see still gets a sliver, and names are escaped", () =>
 });
 
 test("fmtDur", () => {
-  assert.deepStrictEqual([0, 999, 1000, 59000, 60000, 3723000].map(fmtDur), ["0s", "0s", "1s", "59s", "1m0s", "62m3s"]);
+  assert.deepStrictEqual([0, 499, 500, 1950, 59000, 59600, 3723000].map(fmtDur), ["0s", "0s", "1s", "2s", "59s", "1m0s", "62m3s"]);
 });
