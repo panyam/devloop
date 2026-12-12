@@ -12,6 +12,7 @@ func TestStartBackfillsLinks(t *testing.T) {
 	f := newFixture(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	q := f.queue(ctx, Options{})
+	t.Cleanup(cancel)
 	j := waitFor(t, q, f.enqueue(q, f.commit("a", map[string]string{"code": "0"}), "a").ID, Passed)
 	waitLinked(t, q, j.ID)
 	cancel()

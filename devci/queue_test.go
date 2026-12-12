@@ -427,6 +427,7 @@ func TestRestartRunsUnfinished(t *testing.T) {
 	f := newFixture(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	q := f.queue(ctx, Options{})
+	t.Cleanup(cancel)
 	sha := f.commit("feature", map[string]string{"code": "0"})
 	f.gh.missing[sha] = true
 	j := f.enqueue(q, sha, "feature")
