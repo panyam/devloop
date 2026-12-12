@@ -195,3 +195,10 @@ func TestFmtMSMatchesTimelineJS(t *testing.T) {
 		}
 	}
 }
+
+func TestAZeroMedianIsSent(t *testing.T) {
+	b, _ := json.Marshal(Step{Name: "workflows", MedianMS: 0, MedianOf: 30})
+	if !strings.Contains(string(b), `"median_ms":0,"median_of":30`) {
+		t.Errorf("a 0ms median of 30 runs marshals as %s", b)
+	}
+}
