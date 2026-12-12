@@ -230,6 +230,7 @@ func serve(cache, defaultRoot string, args []string) {
 	addr := fs.String("addr", "127.0.0.1:7317", "where to listen; loopback only")
 	workers := fs.Int("workers", 3, "runs at once")
 	keep := fs.Int("keep", 500, "finished runs to keep; older ones go with their logs and artifacts")
+	keepDays := fs.Int("keep-days", 180, "days runs.db keeps a finished run's record and steps")
 	url := fs.String("url", "http://localci:7317", "where the dashboard answers, for check runs' details links")
 	watchEvery := fs.Duration("watch-every", time.Minute, "how often to check local-mode repos' default branches for new heads; 0 turns it off")
 	root := fs.String("root", defaultRoot, "state, logs and worktrees")
@@ -255,7 +256,7 @@ func serve(cache, defaultRoot string, args []string) {
 	if err != nil {
 		log.Fatalf("devci: reading the GitHub App: %v", err)
 	}
-	q, err := devci.New(devci.Options{Root: *root, Workers: *workers, RunnerRoots: runnerRoots, Keep: *keep, App: app, URL: *url}, devci.GH{App: app})
+	q, err := devci.New(devci.Options{Root: *root, Workers: *workers, RunnerRoots: runnerRoots, Keep: *keep, KeepDays: *keepDays, App: app, URL: *url}, devci.GH{App: app})
 	if err != nil {
 		log.Fatal(err)
 	}
