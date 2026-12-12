@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -160,6 +161,8 @@ type Options struct {
 	RunnerRoots []string
 	// Keep is how many finished runs to keep, with their logs and artifacts; default 500.
 	Keep int
+	// KeepDays is how long runs.db keeps a finished run's record; default 180.
+	KeepDays int
 	// App, when set, makes each run post a check run as well (see startCheck). SetApp
 	// replaces it.
 	App *App
@@ -172,18 +175,20 @@ type Options struct {
 
 // Queue holds the jobs and runs them.
 type Queue struct {
-	opts     Options
-	gh       GitHub
-	ready    chan *Job
-	heavy    chan *Job // heavy jobs, one at a time, so light runs never wait behind them
-	mu       sync.Mutex
-	jobs     []*Job
-	nextID   int
-	cancel   map[int]context.CancelFunc // running and waiting jobs
-	wg       sync.WaitGroup
-	base     context.Context // Start's, which jobs enqueued over HTTP run under
-	watch    watchState
-	app      *App
+	opts   Options
+	gh     GitHub
+	ready  chan *Job
+	heavy  chan *Job // heavy jobs, one at a time, so light runs never wait behind them
+	mu     sync.Mutex
+	jobs   []*Job
+	nextID int
+	cancel map[int]context.CancelFunc // running and waiting jobs
+	wg     sync.WaitGroup
+	base   context.Context // Start's, which jobs enqueued over HTTP run under
+	watch  watchState
+	app    *App
+	// history is runs.db, or nil when it couldn't open; the daemon runs without it then.
+	history  *History
 	pipes    pipelineCache
 	comments commentState
 	clones   cloneStore
@@ -241,6 +246,21 @@ func New(opts Options, gh GitHub) (*Queue, error) {
 	q := &Queue{opts: opts, gh: gh, ready: make(chan *Job, 1024), heavy: make(chan *Job, 1024), cancel: map[int]context.CancelFunc{}, app: opts.App}
 	if err := q.load(); err != nil {
 		return nil, err
+	}
+	if opts.KeepDays <= 0 {
+		q.opts.KeepDays = 180
+	}
+	var seed []Job
+	for _, j := range q.jobs {
+		seed = append(seed, *j)
+	}
+	if h, err := openHistory(filepath.Join(opts.Root, "runs.db"), seed); err != nil {
+		log.Printf("local-ci serve: no run history: %v", err)
+	} else {
+		q.history = h
+		if id, err := h.MaxID(); err == nil {
+			q.nextID = max(q.nextID, id)
+		}
 	}
 	if err := q.loadClones(); err != nil {
 		return nil, err
@@ -324,6 +344,7 @@ func (q *Queue) add(req Request) *Job {
 		for _, o := range q.jobs {
 			if !o.Done() && o.Repo == req.Repo && o.Branch == req.Branch && o.SHA != req.SHA && o.Kind != KindHeavy {
 				o.State, o.SupersededBy, o.Finished = Superseded, req.SHA, time.Now()
+				q.recordLocked(o)
 				if c := q.cancel[o.ID]; c != nil {
 					c()
 					delete(q.cancel, o.ID)
@@ -507,6 +528,8 @@ func (q *Queue) execute(ctx context.Context, j *Job) (state, msg string) {
 		return Errored, err.Error()
 	}
 	defer logf.Close()
+	// A run queued again after a restart starts a new log, so the old attempt's times go too.
+	_ = os.Remove(timesPath(j.Log))
 
 	wt := filepath.Join(q.opts.Root, "wt", strings.ReplaceAll(j.Repo, "/", "_"), fmt.Sprintf("%d-%s", j.ID, short(j.SHA)))
 	_ = os.RemoveAll(wt)
@@ -563,7 +586,11 @@ func (q *Queue) execute(ctx context.Context, j *Job) (state, msg string) {
 	// make starts children of its own. Kill the whole group, so a superseded run stops.
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM) }
 	cmd.WaitDelay = 10 * time.Second
+	stop := make(chan struct{})
+	stamped := stampSteps(j.Log, stop)
 	err = cmd.Run()
+	close(stop)
+	<-stamped
 
 	var ee *exec.ExitError
 	switch {
@@ -603,7 +630,22 @@ func (q *Queue) finish(j *Job, state, msg string) {
 	}
 	j.State, j.Err, j.Finished = state, msg, time.Now()
 	j.StepsPassed, j.StepsFailed = countSteps(Steps(*j))
+	q.recordLocked(j)
 	q.saveLocked()
+}
+
+// recordLocked writes a finished job to the history and drops records past KeepDays. The
+// caller holds q.mu. A failure is logged: state.json still has the run.
+func (q *Queue) recordLocked(j *Job) {
+	if q.history == nil {
+		return
+	}
+	if err := q.history.Record(*j, Steps(*j)); err != nil {
+		log.Printf("local-ci serve: run %d's history: %v", j.ID, err)
+	}
+	if err := q.history.Prune(time.Now().AddDate(0, 0, -q.opts.KeepDays)); err != nil {
+		log.Printf("local-ci serve: pruning the history: %v", err)
+	}
 }
 
 func (q *Queue) post(j *Job, state, desc string) {

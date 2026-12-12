@@ -1,10 +1,13 @@
 package devci
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestSteps(t *testing.T) {
@@ -77,5 +80,25 @@ ci: example-tests start
 	}
 	if p, f := countSteps(done); p != 1 || f != 2 {
 		t.Errorf("countSteps on a finished job = %d, %d; want 1, 2", p, f)
+	}
+}
+
+func TestStepsReadTheirTimes(t *testing.T) {
+	dir := t.TempDir()
+	log := filepath.Join(dir, "1-abc.log")
+	os.WriteFile(log, []byte("ci: a start\nci: a pass, 2s\nci: b start\n"), 0o644)
+	os.WriteFile(timesPath(log), []byte("1000 ci: a start\n3000 ci: a pass, 2s\n3100 ci: b start\n"), 0o644)
+	ms := time.UnixMilli
+	got := Steps(Job{Log: log, State: Running})
+	want := []Step{
+		{Name: "a", Passed: true, Details: "2s", Duration: "2s", Started: ms(1000), Ended: ms(3000)},
+		{Name: "b", Running: true, Started: ms(3100)},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("Steps =\n%+v\nwant\n%+v", got, want)
+	}
+	b, _ := json.Marshal(Step{Name: "c"})
+	if strings.Contains(string(b), "started") || strings.Contains(string(b), "ended") {
+		t.Errorf("a step with no times marshals as %s", b)
 	}
 }

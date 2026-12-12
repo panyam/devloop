@@ -47,7 +47,7 @@ func TestRunJSParses(t *testing.T) { nodeCheck(t, "run.js") }
 
 func TestRunPageScript(t *testing.T) {
 	j, page := getRunPage(t, "0")
-	for _, want := range []string{fmt.Sprintf(`<body data-run="%d" data-done="1">`, j.ID), "const RUN = document.body.dataset.run;"} {
+	for _, want := range []string{fmt.Sprintf(`<body data-run="%d" data-done="1" data-started="%d" data-finished="%d">`, j.ID, j.Started.UnixMilli(), j.Finished.UnixMilli()), "const RUN = document.body.dataset.run;"} {
 		if !strings.Contains(page, want) {
 			t.Errorf("run page lacks %q", want)
 		}
@@ -61,6 +61,16 @@ func TestLogViewJS(t *testing.T) {
 	}
 	if out, err := exec.Command(node, "--test", "logview.test.js").CombinedOutput(); err != nil {
 		t.Fatalf("logview.test.js: %v\n%s", err, out)
+	}
+}
+
+func TestTimelineJS(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("needs node")
+	}
+	if out, err := exec.Command(node, "--test", "timeline.test.js").CombinedOutput(); err != nil {
+		t.Fatalf("timeline.test.js: %v\n%s", err, out)
 	}
 }
 
@@ -116,6 +126,19 @@ func TestRunPageMarksARunningStep(t *testing.T) {
 		`<td class="running">running</td>`,
 	} {
 		if !strings.Contains(b.String(), want) {
+			t.Errorf("run page lacks %q", want)
+		}
+	}
+}
+
+func TestRunPageHasTheRunsTimes(t *testing.T) {
+	j, page := getRunPage(t, "0")
+	for _, want := range []string{
+		fmt.Sprintf(` data-started="%d" data-finished="%d">`, j.Started.UnixMilli(), j.Finished.UnixMilli()),
+		`<div id="timeline-wrap" hidden><h2>Timeline</h2><div id="timeline"></div></div>`,
+		"function timelineHTML(",
+	} {
+		if !strings.Contains(page, want) {
 			t.Errorf("run page lacks %q", want)
 		}
 	}

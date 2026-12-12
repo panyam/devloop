@@ -481,11 +481,14 @@ func TestPruneTakesLogsAndArtifacts(t *testing.T) {
 	defer cancel()
 	q := f.queue(ctx, Options{Keep: 1})
 	first := waitFor(t, q, f.enqueue(q, f.commit("a", map[string]string{"code": "0"}), "a").ID, Passed)
-	waitFor(t, q, f.enqueue(q, f.commit("b", map[string]string{"code": "0"}), "b").ID, Passed)
+	second := waitFor(t, q, f.enqueue(q, f.commit("b", map[string]string{"code": "0"}), "b").ID, Passed)
 	if _, ok := q.Job(first.ID); ok {
 		t.Error("the older run is still listed")
 	}
-	for _, p := range []string{first.Log, first.Artifacts} {
+	if _, err := os.Stat(timesPath(second.Log)); err != nil {
+		t.Errorf("the kept run has no times: %v", err)
+	}
+	for _, p := range []string{first.Log, timesPath(first.Log), first.Artifacts} {
 		if _, err := os.Stat(p); !os.IsNotExist(err) {
 			t.Errorf("%s is still there", p)
 		}
