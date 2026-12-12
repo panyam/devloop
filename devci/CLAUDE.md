@@ -13,8 +13,9 @@ endpoint or behaviour change. Issue numbers before the move (#39 to #56) are ci-
 - Runs, the watcher, tag-next and releases use devci's own clone of each repo (`clones.go`,
   #114), never the pushing folder after `cloneWith`. A run fetches its commit from the pushing
   folder, but a tag made in `f.clone` reaches devci's clone only by a push and `q.refresh`.
-- A test that calls `f.queue` registers its context's cancel after it. Cleanups run last
-  first, and the queue's `Wait` hangs until the cancel runs.
+- A test that calls `f.queue` defers its context's cancel, or registers it with `t.Cleanup`
+  after `f.queue`. The fixture's cleanup runs the queue's `Wait`, which hangs until the cancel
+  runs. A `cancel()` called by hand is skipped when the test fails first (#118).
 - Tests build throwaway repos with a fake `local-ci.sh`. `TestHookToRun` pushes through the real
   hook in `testdata/hook`, copied from ci-actions. `make refresh-devci-hook` copies it again.
 - `launchd.go` installs the login item. `Agent.Launchctl` is injectable, and `launchd_test.go`

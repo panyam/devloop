@@ -427,6 +427,7 @@ func TestRestartRunsUnfinished(t *testing.T) {
 	f := newFixture(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	q := f.queue(ctx, Options{})
+	t.Cleanup(cancel)
 	sha := f.commit("feature", map[string]string{"code": "0"})
 	f.gh.missing[sha] = true
 	j := f.enqueue(q, sha, "feature")
@@ -492,5 +493,27 @@ func TestPruneTakesLogsAndArtifacts(t *testing.T) {
 		if _, err := os.Stat(p); !os.IsNotExist(err) {
 			t.Errorf("%s is still there", p)
 		}
+	}
+}
+
+// A daemon killed mid-run leaves its worktree registered in the clone. The run, queued again
+// with the same ID, must still check out there.
+func TestRunAfterAKillLeftItsWorktree(t *testing.T) {
+	f := newFixture(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	q := f.queue(ctx, Options{})
+	first := waitFor(t, q, f.enqueue(q, f.commit("a", map[string]string{"code": "0"}), "a").ID, Passed)
+
+	sha := f.commit("b", map[string]string{"code": "0"})
+	clone := q.cloneFor("panyam/fake", f.clone)
+	run(t, clone, "git", "fetch", "-q", f.clone, sha)
+	wt := filepath.Join(f.root, "wt", "panyam_fake", fmt.Sprintf("%d-%s", first.ID+1, short(sha)))
+	run(t, clone, "git", "worktree", "add", "-q", "--detach", wt, sha)
+	os.RemoveAll(wt)
+
+	j := waitFor(t, q, f.enqueue(q, sha, "b").ID, Passed, Failed, Errored)
+	if j.State != Passed {
+		t.Errorf("run %d = %s: %s", j.ID, j.State, j.Err)
 	}
 }

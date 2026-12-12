@@ -538,6 +538,9 @@ func (q *Queue) execute(ctx context.Context, j *Job) (state, msg string) {
 		fmt.Fprintf(logf, "local-ci serve: %v\n", err)
 		return Errored, err.Error()
 	}
+	// A daemon killed mid-run leaves its worktree registered, and RemoveAll above took only the
+	// folder. Prune drops entries whose folder is gone, so the add below can reuse the path.
+	_, _ = git(clone, "worktree", "prune")
 	if out, err := git(clone, "worktree", "add", "-q", "--detach", wt, j.SHA); err != nil {
 		fmt.Fprintf(logf, "local-ci serve: couldn't add a worktree at %s: %s\n", j.SHA, out)
 		return Errored, "couldn't check out " + short(j.SHA) + ": " + strings.TrimSpace(out)
