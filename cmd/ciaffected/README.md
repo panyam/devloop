@@ -11,8 +11,9 @@ so a selection that misses something fails a batch and never reaches main.
     --config ci/affected.yaml   the repo's map (default)
     --base <ref>                diff base; the changed files are `git diff --name-only <base>...HEAD`
     --files -                   read the changed files from stdin instead, one per line
-    --github-output <file>      also append `<group>=true|false` and `go_pkgs=<list>` lines, as GitHub
-                                Actions reads them ($GITHUB_OUTPUT)
+    --github-output <file>      also append `all=true|false`, `<group>=true|false`, `go_pkgs=<list>`
+                                and `go_pkgs_<module>=<list>` lines, as GitHub Actions reads them
+                                ($GITHUB_OUTPUT)
     --all                       select everything, as a batch or main run does
     replay --fixture <file>     check a fixture of past failures (below); exit 1 on a miss
 
@@ -24,8 +25,13 @@ It prints one line per group, then the Go packages, each with why:
     stores      true   ./cmd/agni imports ./core/param, and stores lists ./cmd/agni
     go_pkgs     ./core/param ./cmd/agni ./service
 
-It never exits non-zero for a selection problem. When it can't decide (git or `go list` fails, the
-config doesn't parse), it selects everything and prints the reason. Fewer tests is never the fallback.
+When it can't decide, because git or `go list` fails, it selects everything and prints the reason.
+Fewer tests is never the fallback. A config that doesn't parse exits 2, since without it there are no
+group names to select, and the repo's CI job fails where the PR shows it.
+
+`go_pkgs` lists the root module's affected packages as `go test` takes them from the repo root. Each
+other module in `go_modules` gets `go_pkgs_<folder>`, with its packages relative to its own folder,
+as `go test` takes them from there. With everything selected, each is `./...`.
 
 ## ci/affected.yaml
 
