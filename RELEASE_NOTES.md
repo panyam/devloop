@@ -1,5 +1,17 @@
 # Devloop Release Notes
 
+## [v0.8.16] - 2026-12-14
+
+This release adds ciaffected. A repo can use it to run only the CI groups and Go packages a change touches. agni pins it by tag for panyam/agni#2544.
+
+### Added
+
+- `cmd/ciaffected` reads a repo's `ci/affected.yaml` and the changed files, then prints the CI groups and Go packages the change needs, each with its reason (PR 124).
+- The Go import graph comes from `go list -e` for each module, including test imports and imports across modules. A package that imports a changed package is selected too. A file belongs to the package in its own folder or its `testdata` (PR 124).
+- `--github-output` writes the selection as step outputs (`<group>`, `go_pkgs`, `go_pkgs_<module>`), so a job's `if:` can skip and `go test` can take the package list (PR 124).
+- `--all` selects everything, for a merge-queue batch or the default branch. A file the map doesn't claim also selects everything, and so does a git or `go list` failure. A broken map exits 2 (PR 124).
+- `ciaffected replay` checks the map against a fixture of past failed runs. It exits 1 when the map would have skipped a group that failed (PR 124).
+
 ## [v0.8.7] - 2026-12-10
 
 This release only moves devloop to the latest gocurrent.
