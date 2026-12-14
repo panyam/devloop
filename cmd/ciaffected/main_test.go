@@ -77,7 +77,7 @@ func TestCLISelectsFromTheDiff(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit %d: %s", code, errs)
 	}
-	for _, want := range []string{"go      true   ./app matches ./...", "web     false", "go_pkgs ./app ./lib", "./app: ./app imports ./lib"} {
+	for _, want := range []string{"go       true   ./app matches ./...", "web      false", "go_pkgs  ./app ./lib", "./app: ./app imports ./lib"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output lacks %q:\n%s", want, out)
 		}
@@ -90,10 +90,10 @@ func TestCLISelectsFromTheDiff(t *testing.T) {
 
 func TestCLIStdinAllAndFallbacks(t *testing.T) {
 	repo(t)
-	if _, out, _ := runCLI(t, "web/a.ts\nREADME.md\n", "--files", "-"); !strings.Contains(out, "web     true") || !strings.Contains(out, "go      false") {
+	if _, out, _ := runCLI(t, "web/a.ts\nREADME.md\n", "--files", "-"); !strings.Contains(out, "web      true") || !strings.Contains(out, "go       false") {
 		t.Errorf("web only:\n%s", out)
 	}
-	if _, out, _ := runCLI(t, "", "--all"); !strings.Contains(out, "everything: --all") || !strings.Contains(out, "go_pkgs ./...") {
+	if _, out, _ := runCLI(t, "", "--all"); !strings.Contains(out, "everything: --all") || !strings.Contains(out, "go_pkgs  ./...") {
 		t.Errorf("--all:\n%s", out)
 	}
 	// A base git doesn't know selects everything rather than nothing.

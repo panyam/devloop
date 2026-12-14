@@ -124,6 +124,9 @@ func print(w io.Writer, cfg *ciaffected.Config, sel *ciaffected.Selection) {
 	for _, r := range sel.Groups {
 		width = max(width, len(r.Name)+2)
 	}
+	for _, m := range cfg.GoModules {
+		width = max(width, len(outputName(m))+2)
+	}
 	for _, r := range sel.Groups {
 		fmt.Fprintf(w, "%-*s%-7v%s\n", width, r.Name, r.Selected, r.Why)
 	}
