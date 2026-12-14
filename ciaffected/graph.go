@@ -16,7 +16,8 @@ import (
 // lives in one of the modules, so a change in the root module reaches a second module that imports it.
 func LoadGraph(root string, modules []string) (*Graph, error) {
 	g := &Graph{Module: map[string]string{}, Importers: map[string][]string{}}
-	// go list reports folders with symlinks resolved, as /private/var for macOS's /var.
+	// go list reports a folder through $PWD, so with or without symlinks resolved, as /var or
+	// /private/var on macOS. Both sides are resolved before they're compared.
 	if r, err := filepath.EvalSymlinks(root); err == nil {
 		root = r
 	}
@@ -41,7 +42,11 @@ func LoadGraph(root string, modules []string) (*Graph, error) {
 			if len(parts) != 3 {
 				continue
 			}
-			rel, err := filepath.Rel(root, parts[1])
+			pdir := parts[1]
+			if r, err := filepath.EvalSymlinks(pdir); err == nil {
+				pdir = r
+			}
+			rel, err := filepath.Rel(root, pdir)
 			if err != nil || strings.HasPrefix(rel, "..") {
 				continue
 			}
