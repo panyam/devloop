@@ -67,8 +67,10 @@ groups:
 
 - `paths` are globs on repo-relative paths. `**` matches across folders.
 - `go` lists package patterns, relative to the repo root (`./x/...` takes x and everything under it).
-- A changed file inside a Go package's folder affects that package, `testdata/` included. Each
-  package that imports an affected package, in its own files or its tests, is affected too.
+- A changed file in a Go package's own folder, or anywhere under its `testdata/`, affects that
+  package. A file in another subfolder belongs to no package, even under a package's folder, so a
+  group's `paths` claims it or it selects everything. Each package that imports an affected
+  package, in its own files or its tests, is affected too.
 - A changed file that `everything`, `ignore`, no group's `paths` and no Go package claim selects
   everything. So a new top-level folder runs the whole gate until the map names it.
 

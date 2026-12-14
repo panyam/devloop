@@ -121,23 +121,23 @@ func Select(c *Config, g *Graph, files []string) *Selection {
 	return s
 }
 
-// owningPkg finds the package whose folder holds f, walking up from f's folder, so a file in a
-// package's testdata belongs to the package.
+// owningPkg finds the package a file belongs to: the package in the file's own folder, or the
+// package whose testdata/ folder holds it. A file in any other folder belongs to no package, even
+// under a package's folder, so it falls to the groups' paths or selects everything.
 func owningPkg(pkgDirs map[string]bool, f string) (string, bool) {
 	dir := path.Dir(f)
-	for {
-		p := "./" + dir
-		if dir == "." {
-			p = "."
+	if i := strings.Index("/"+dir+"/", "/testdata/"); i >= 0 {
+		dir = path.Clean("/" + dir)[:i]
+		dir = strings.TrimPrefix(dir, "/")
+		if dir == "" {
+			dir = "."
 		}
-		if pkgDirs[p] {
-			return p, true
-		}
-		if dir == "." || dir == "/" {
-			return "", false
-		}
-		dir = path.Dir(dir)
 	}
+	p := "./" + dir
+	if dir == "." {
+		p = "."
+	}
+	return p, pkgDirs[p]
 }
 
 func firstPkgMatch(patterns []string, pkg string) (string, bool) {

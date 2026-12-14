@@ -28,7 +28,7 @@ groups:
 func testGraph() *Graph {
 	return &Graph{
 		Module: map[string]string{
-			"./core/param": ".", "./internal/wasm": ".", "./cmd/agni": ".", "./tools/x": ".",
+			".": ".", "./core/param": ".", "./internal/wasm": ".", "./cmd/agni": ".", "./tools/x": ".",
 			"./datasheet/svc": "datasheet",
 		},
 		Importers: map[string][]string{
@@ -108,6 +108,8 @@ func TestSelect(t *testing.T) {
 		{"a shared package reaches its importers, across modules", []string{"core/param/spec.go"},
 			"scan go web-docs stores datasheet", "./cmd/agni ./core/param ./datasheet/svc ./internal/wasm", false},
 		{"testdata belongs to its package", []string{"internal/wasm/testdata/x.json"}, "scan go web-docs stores", "./cmd/agni ./internal/wasm", false},
+		{"a file under a package's folder but outside testdata", []string{"internal/wasm/static/app.js"}, "scan go web-docs stores datasheet", "", true},
+		{"a root-level file belongs to a root package", []string{"deps_test.go"}, "scan go", ".", false},
 		{"everything", []string{"cmd/agni/main.go", "scripts/ci.sh"}, "scan go web-docs stores datasheet", "", true},
 		{"an unclaimed file", []string{"newdir/thing.txt"}, "scan go web-docs stores datasheet", "", true},
 	} {
