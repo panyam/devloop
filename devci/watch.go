@@ -222,7 +222,7 @@ func (q *Queue) mode(repo string) (string, error) {
 	}
 	m, ok := q.watch.modes[repo]
 	if !ok || time.Since(m.at) > modeEvery {
-		mode, err := q.gh.Mode(repo)
+		mode, err := q.gh.Variable(repo, "CI_MODE")
 		if err != nil && ok && m.err == nil {
 			mode, err = m.mode, nil // keep the last answer through a GitHub hiccup
 		}

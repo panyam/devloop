@@ -110,8 +110,8 @@ type GitHub interface {
 	BranchHead(repo, branch string) (string, error)
 	// Dispatch starts a workflow_dispatch run of the workflow file on ref.
 	Dispatch(repo, workflow, ref string) error
-	// Mode returns the repo's CI_MODE variable, empty when it's unset.
-	Mode(repo string) (string, error)
+	// Variable returns the repo's Actions variable name, such as CI_MODE, empty when it's unset.
+	Variable(repo, name string) (string, error)
 	// UploadSARIF sends a SARIF file to code scanning for sha on ref.
 	UploadSARIF(repo, sha, ref, path string) error
 	// PRs returns the repo's most recently updated pull requests, newest first.

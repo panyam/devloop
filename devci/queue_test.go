@@ -19,7 +19,8 @@ type fakeGH struct {
 	heads      map[string]string // branch -> its commit on GitHub
 	dispatched []string          // "<workflow> <ref>"
 	modes      map[string]string // repo -> CI_MODE
-	modeErr    error             // Mode fails with it when set
+	modeErr    error             // Variable fails with it when set
+	vars       map[string]string // "<repo> <name>" -> any other variable
 	sarifs     []string          // "<sha12> <ref> <file>"
 	prs        []PRInfo
 	releases   []ReleaseInfo
@@ -81,13 +82,16 @@ func (f *fakeGH) CreatePR(_, head, base, title, body string) (PR, error) {
 	return PR{Number: 7, Title: title, State: "open", URL: "https://github.com/panyam/fake/pull/7"}, nil
 }
 
-func (f *fakeGH) Mode(repo string) (string, error) {
+func (f *fakeGH) Variable(repo, name string) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.modeErr != nil {
 		return "", f.modeErr
 	}
-	return f.modes[repo], nil
+	if name == "CI_MODE" {
+		return f.modes[repo], nil
+	}
+	return f.vars[repo+" "+name], nil
 }
 
 func (f *fakeGH) BranchHead(_, branch string) (string, error) {
