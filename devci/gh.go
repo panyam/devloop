@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
+	"sort"
 	"strings"
 	"time"
 )
@@ -132,18 +134,18 @@ func (GH) Dispatch(repo, workflow, ref string) error {
 }
 
 // Mode reads the repo's CI_MODE variable. A repo without one answers 404, which is github mode.
-func (g GH) Mode(repo string) (string, error) {
+func (g GH) Variable(repo, name string) (string, error) {
 	var v struct {
 		Value string `json:"value"`
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	out, err := g.api(ctx, "Mode", repo, true, nil, "repos/"+repo+"/actions/variables/CI_MODE")
+	out, err := g.api(ctx, "Variable", repo, true, nil, "repos/"+repo+"/actions/variables/"+name)
 	if err != nil {
 		if strings.Contains(string(out), "Not Found") {
 			return "", nil
 		}
-		return "", fmt.Errorf("reading %s's CI_MODE: %w", repo, err)
+		return "", fmt.Errorf("reading %s's %s: %w", repo, name, err)
 	}
 	if err := json.Unmarshal(out, &v); err != nil {
 		return "", err
@@ -197,6 +199,78 @@ func (g GH) PRs(repo string) ([]PRInfo, error) {
 		out = append(out, pr)
 	}
 	return out, nil
+}
+
+// QueuedPRs reads up to 100 open pull requests, oldest first, and keeps those labelled label.
+// One call covers a queue, since the pulls list carries each PR's labels and head.
+func (g GH) QueuedPRs(repo, label string) ([]PRInfo, error) {
+	var raw []struct {
+		Number int    `json:"number"`
+		Title  string `json:"title"`
+		URL    string `json:"html_url"`
+		Labels []struct {
+			Name string `json:"name"`
+		} `json:"labels"`
+		Head struct {
+			SHA string `json:"sha"`
+			Ref string `json:"ref"`
+		} `json:"head"`
+	}
+	if err := g.json(&raw, "QueuedPRs", repo, "repos/"+repo+"/pulls?state=open&sort=created&direction=asc&per_page=100"); err != nil {
+		return nil, err
+	}
+	var out []PRInfo
+	for _, p := range raw {
+		for _, l := range p.Labels {
+			if l.Name == label {
+				out = append(out, PRInfo{Number: p.Number, Title: p.Title, State: "open", URL: p.URL, Head: p.Head.SHA, Branch: p.Head.Ref})
+				break
+			}
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Number < out[j].Number })
+	return out, nil
+}
+
+// RequiredChecks reads the branch's required status checks. GitHub answers 404 for a branch
+// without protection, or without required checks.
+func (g GH) RequiredChecks(repo, branch string) ([]string, error) {
+	var v struct {
+		Contexts []string `json:"contexts"`
+		Checks   []struct {
+			Context string `json:"context"`
+		} `json:"checks"`
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	out, err := g.api(ctx, "RequiredChecks", repo, true, nil, "repos/"+repo+"/branches/"+branch+"/protection/required_status_checks")
+	if err != nil {
+		if strings.Contains(string(out), "Not Found") || strings.Contains(err.Error(), "HTTP 404") {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("reading %s's required checks on %s: %w", repo, branch, err)
+	}
+	if err := json.Unmarshal(out, &v); err != nil {
+		return nil, err
+	}
+	names := append([]string(nil), v.Contexts...)
+	for _, c := range v.Checks {
+		if !slices.Contains(names, c.Context) {
+			names = append(names, c.Context)
+		}
+	}
+	return names, nil
+}
+
+// RemoveLabel deletes the label from the PR's issue. GitHub answers 404 when it isn't there.
+func (g GH) RemoveLabel(repo string, pr int, label string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	out, err := g.api(ctx, "RemoveLabel", repo, false, nil, "-X", "DELETE", fmt.Sprintf("repos/%s/issues/%d/labels/%s", repo, pr, label))
+	if err != nil && !strings.Contains(string(out), "Not Found") && !strings.Contains(err.Error(), "HTTP 404") {
+		return err
+	}
+	return nil
 }
 
 // Releases reads the 30 newest GitHub Releases.

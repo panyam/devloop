@@ -19,9 +19,14 @@ type fakeGH struct {
 	heads      map[string]string // branch -> its commit on GitHub
 	dispatched []string          // "<workflow> <ref>"
 	modes      map[string]string // repo -> CI_MODE
-	modeErr    error             // Mode fails with it when set
+	modeErr    error             // Variable fails with it when set
+	vars       map[string]string // "<repo> <name>" -> any other variable
 	sarifs     []string          // "<sha12> <ref> <file>"
 	prs        []PRInfo
+	queued     []PRInfo           // what QueuedPRs returns
+	required   []string           // what RequiredChecks returns
+	checks     map[string][]Check // sha -> what Commit returns for it, in place of the default
+	unlabelled []int              // PRs RemoveLabel was called on
 	releases   []ReleaseInfo
 	comments   map[int]string // PR -> its pipeline comment
 	noPRs      bool           // Commit finds no PR
@@ -41,6 +46,31 @@ func (f *fakeGH) PRs(repo string) ([]PRInfo, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]PRInfo(nil), f.prs...), nil
+}
+
+func (f *fakeGH) QueuedPRs(_, _ string) ([]PRInfo, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]PRInfo(nil), f.queued...), nil
+}
+
+func (f *fakeGH) RequiredChecks(_, _ string) ([]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.required...), nil
+}
+
+func (f *fakeGH) RemoveLabel(_ string, pr int, _ string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.unlabelled = append(f.unlabelled, pr)
+	for i, p := range f.queued {
+		if p.Number == pr {
+			f.queued = append(f.queued[:i:i], f.queued[i+1:]...)
+			break
+		}
+	}
+	return nil
 }
 
 func (f *fakeGH) Releases(repo string) ([]ReleaseInfo, error) {
@@ -81,13 +111,16 @@ func (f *fakeGH) CreatePR(_, head, base, title, body string) (PR, error) {
 	return PR{Number: 7, Title: title, State: "open", URL: "https://github.com/panyam/fake/pull/7"}, nil
 }
 
-func (f *fakeGH) Mode(repo string) (string, error) {
+func (f *fakeGH) Variable(repo, name string) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.modeErr != nil {
 		return "", f.modeErr
 	}
-	return f.modes[repo], nil
+	if name == "CI_MODE" {
+		return f.modes[repo], nil
+	}
+	return f.vars[repo+" "+name], nil
 }
 
 func (f *fakeGH) BranchHead(_, branch string) (string, error) {
@@ -125,6 +158,9 @@ func (f *fakeGH) Status(_, sha, context, state, desc string) error {
 func (f *fakeGH) Commit(_, sha string) (CommitInfo, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if c, ok := f.checks[sha]; ok {
+		return CommitInfo{Checks: c}, nil
+	}
 	if f.noPRs {
 		return CommitInfo{}, nil
 	}

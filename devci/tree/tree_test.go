@@ -168,7 +168,10 @@ func TestServer(t *testing.T) {
 		n := len(builds)
 		last := n > 0 && builds[n-1]
 		mu.Unlock()
-		if n == 2 && last {
+		// The build records itself before the fetch's Refresh stores the graph, so also wait for
+		// the fetch to end; a late store would clear the error the failed rebuild below sets.
+		_, body := get("/tree.json")
+		if n == 2 && last && strings.Contains(body, `"fetching":false`) {
 			break
 		}
 		if time.Now().After(deadline) {

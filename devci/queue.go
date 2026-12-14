@@ -110,12 +110,19 @@ type GitHub interface {
 	BranchHead(repo, branch string) (string, error)
 	// Dispatch starts a workflow_dispatch run of the workflow file on ref.
 	Dispatch(repo, workflow, ref string) error
-	// Mode returns the repo's CI_MODE variable, empty when it's unset.
-	Mode(repo string) (string, error)
+	// Variable returns the repo's Actions variable name, such as CI_MODE, empty when it's unset.
+	Variable(repo, name string) (string, error)
 	// UploadSARIF sends a SARIF file to code scanning for sha on ref.
 	UploadSARIF(repo, sha, ref, path string) error
 	// PRs returns the repo's most recently updated pull requests, newest first.
 	PRs(repo string) ([]PRInfo, error)
+	// QueuedPRs returns the repo's open pull requests that carry label, lowest number first.
+	QueuedPRs(repo, label string) ([]PRInfo, error)
+	// RequiredChecks returns the check and status names branch protection requires on branch,
+	// none when the branch has no protection or requires none.
+	RequiredChecks(repo, branch string) ([]string, error)
+	// RemoveLabel takes label off the PR. A label it doesn't have is no error.
+	RemoveLabel(repo string, pr int, label string) error
 	// Releases returns the repo's newest GitHub Releases, newest first.
 	Releases(repo string) ([]ReleaseInfo, error)
 	// CreatePR opens a pull request from head into base.
@@ -179,6 +186,7 @@ type Queue struct {
 	gh     GitHub
 	ready  chan *Job
 	heavy  chan *Job // heavy jobs, one at a time, so light runs never wait behind them
+	mq     mqState   // each repo's merge queue (#122)
 	mu     sync.Mutex
 	jobs   []*Job
 	nextID int
@@ -566,7 +574,7 @@ func (q *Queue) execute(ctx context.Context, j *Job) (state, msg string) {
 		args = append(args, "--target", "ci-heavy", "--context", HeavyContext)
 		env = append(env, "LOCAL_CI_NO_COMMENT=1", "LOCAL_CI_NO_REPORT=1")
 	}
-	if j.Kind == KindMain || j.Kind == KindHeavy {
+	if j.Kind == KindMain || j.Kind == KindHeavy || j.Kind == KindBatch {
 		// The commit's own pin, run as the hook runs it: scripts/local-ci local-ci <args>.
 		if _, err := os.Stat(filepath.Join(wt, "scripts", "local-ci")); err != nil {
 			fmt.Fprintf(logf, "local-ci serve: %s has no scripts/local-ci\n", short(j.SHA))

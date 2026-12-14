@@ -9,7 +9,8 @@ endpoint or behaviour change. Issue numbers before the move (#39 to #56) are ci-
 - GitHub sits behind the `GitHub` interface in `queue.go` (fake: `fakeGH` in `queue_test.go`).
   The App's REST calls go to `App.API`, which tests point at `httptest`.
 - Job kinds: push (the hook's runner, allowlisted), main (the watcher's, runs the commit's
-  `scripts/local-ci`) and heavy (`make ci-heavy`, own lane, posts `ci/local-heavy`).
+  `scripts/local-ci`), batch (a merge-queue batch, run like main, `mergequeue.go`) and heavy
+  (`make ci-heavy`, own lane, posts `ci/local-heavy`).
 - Runs, the watcher, tag-next and releases use devci's own clone of each repo (`clones.go`,
   #114), never the pushing folder after `cloneWith`. A run fetches its commit from the pushing
   folder, but a tag made in `f.clone` reaches devci's clone only by a push and `q.refresh`.
