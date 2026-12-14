@@ -260,3 +260,51 @@ func TestScanSaysWhyARepoIsntWatched(t *testing.T) {
 		t.Errorf("Repos isn't newest run first: %+v", repos)
 	}
 }
+
+func TestScanReadsTheQueueSettings(t *testing.T) {
+	f := newFixture(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	q := f.queue(ctx, Options{})
+	known(t, f, q)
+	pushMain(t, f, map[string]string{"code": "0", "scripts/local-ci": pinned})
+
+	q.Scan()
+	if r := status(t, q, "panyam/fake"); r.Queue.On || r.QueueText() != "off" {
+		t.Errorf("unset: %+v %q", r.Queue, r.QueueText())
+	}
+
+	// github mode still reads it: the queue doesn't need CI_MODE local.
+	f.gh.mu.Lock()
+	f.gh.modes["panyam/fake"] = "github"
+	f.gh.vars = map[string]string{"panyam/fake CI_QUEUE": "on"}
+	f.gh.mu.Unlock()
+	rescanVars(q)
+	if r := status(t, q, "panyam/fake"); !r.Queue.On || r.Queue.Max != DefaultQueueMax || r.QueueText() != "on, max 4" {
+		t.Errorf("on: %+v %q", r.Queue, r.QueueText())
+	}
+
+	f.gh.mu.Lock()
+	f.gh.vars["panyam/fake CI_QUEUE_MAX"] = "6"
+	f.gh.mu.Unlock()
+	rescanVars(q)
+	if r := status(t, q, "panyam/fake"); r.Queue.Max != 6 {
+		t.Errorf("max 6: %+v", r.Queue)
+	}
+
+	f.gh.mu.Lock()
+	f.gh.vars["panyam/fake CI_QUEUE_MAX"] = "lots"
+	f.gh.mu.Unlock()
+	rescanVars(q)
+	if r := status(t, q, "panyam/fake"); r.Queue.Max != DefaultQueueMax {
+		t.Errorf("a max that isn't a number: %+v", r.Queue)
+	}
+}
+
+// rescanVars scans again with every cached variable expired.
+func rescanVars(q *Queue) {
+	q.watch.mu.Lock()
+	q.watch.vars = nil
+	q.watch.mu.Unlock()
+	q.Scan()
+}

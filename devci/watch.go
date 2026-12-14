@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -19,6 +20,7 @@ var versionTag = regexp.MustCompile(`^(.*/)?v\d+\.\d+\.\d+$`)
 type watchState struct {
 	mu    sync.Mutex
 	modes map[string]watchedMode // repo -> its CI_MODE, and when it was read
+	vars  map[string]watchedMode // "<repo> <name>" -> another Actions variable, such as CI_QUEUE
 	last  []Watched              // what the last Scan checked
 	repos []RepoStatus           // every repo the last Scan looked at
 	at    time.Time
@@ -40,18 +42,20 @@ type Watched struct {
 
 // RepoStatus is what the last Scan found for one repo with a run here or a clone (#112).
 type RepoStatus struct {
-	Repo      string    `json:"repo"`
-	Dir       string    `json:"dir,omitempty"`    // devci's clone, "" when the repo isn't onboarded
-	Branch    string    `json:"branch,omitempty"` // the clone's default branch
-	Mode      string    `json:"mode"`             // GitHub's CI_MODE, "" when unset or not read
-	LastRun   int       `json:"last_run"`
-	LastState string    `json:"last_state"`
-	LastAt    time.Time `json:"last_at"`
-	Watched   bool      `json:"watched"`
-	Why       string    `json:"why,omitempty"` // why it isn't watched
+	Repo      string      `json:"repo"`
+	Dir       string      `json:"dir,omitempty"`    // devci's clone, "" when the repo isn't onboarded
+	Branch    string      `json:"branch,omitempty"` // the clone's default branch
+	Mode      string      `json:"mode"`             // GitHub's CI_MODE, "" when unset or not read
+	LastRun   int         `json:"last_run"`
+	LastState string      `json:"last_state"`
+	LastAt    time.Time   `json:"last_at"`
+	Watched   bool        `json:"watched"`
+	Why       string      `json:"why,omitempty"` // why it isn't watched
+	Queue     QueueConfig `json:"queue"`
 
-	modeRead bool
-	pushed   bool // it has a run the pre-push hook sent
+	modeRead  bool
+	queueRead bool
+	pushed    bool // it has a run the pre-push hook sent
 }
 
 // ModeText is the CI_MODE to show: the value, "unset", or "" when the scan didn't read it.
@@ -60,6 +64,18 @@ func (r RepoStatus) ModeText() string {
 		return r.Mode
 	}
 	return "unset"
+}
+
+// QueueText is the merge queue setting to show: "off", "on, max N", or "" when the scan didn't
+// read it.
+func (r RepoStatus) QueueText() string {
+	switch {
+	case !r.queueRead:
+		return ""
+	case !r.Queue.On:
+		return "off"
+	}
+	return fmt.Sprintf("on, max %d", r.Queue.Max)
 }
 
 // Watch checks each watched repo's default branch every interval until ctx is done. A head with
@@ -95,6 +111,10 @@ func (q *Queue) Scan() []Watched {
 		if r.Branch == "" {
 			r.Why = fmt.Sprintf("devci's clone at %s is gone or has no origin/HEAD. The next run clones it again.", r.Dir)
 			continue
+		}
+		// The queue works in either mode (#122), so it's read before the mode check.
+		if qc, err := q.queueConfig(r.Repo); err == nil {
+			r.Queue, r.queueRead = qc, true
 		}
 		mode, err := q.mode(r.Repo)
 		r.Mode, r.modeRead = mode, err == nil
@@ -228,6 +248,57 @@ func (q *Queue) mode(repo string) (string, error) {
 		}
 		m = watchedMode{mode: mode, err: err, at: time.Now()}
 		q.watch.modes[repo] = m
+	}
+	return m.mode, m.err
+}
+
+// QueueConfig is a repo's merge queue settings (#122), from its Actions variables. CI_QUEUE=on
+// turns the queue on. CI_QUEUE_MAX caps how many PRs a batch takes, DefaultQueueMax when it's
+// unset or not a positive number.
+type QueueConfig struct {
+	On  bool `json:"on"`
+	Max int  `json:"max"`
+}
+
+// DefaultQueueMax is a batch's size when CI_QUEUE_MAX is unset.
+const DefaultQueueMax = 4
+
+func (q *Queue) queueConfig(repo string) (QueueConfig, error) {
+	on, err := q.variable(repo, "CI_QUEUE")
+	if err != nil {
+		return QueueConfig{}, err
+	}
+	qc := QueueConfig{On: strings.EqualFold(strings.TrimSpace(on), "on"), Max: DefaultQueueMax}
+	if !qc.On {
+		return qc, nil
+	}
+	max, err := q.variable(repo, "CI_QUEUE_MAX")
+	if err != nil {
+		return QueueConfig{}, err
+	}
+	if n, err := strconv.Atoi(strings.TrimSpace(max)); err == nil && n > 0 {
+		qc.Max = n
+	}
+	return qc, nil
+}
+
+// variable returns one of the repo's Actions variables, trusted for modeEvery like CI_MODE. A
+// failed read keeps the last answer.
+func (q *Queue) variable(repo, name string) (string, error) {
+	key := repo + " " + name
+	q.watch.mu.Lock()
+	defer q.watch.mu.Unlock()
+	if q.watch.vars == nil {
+		q.watch.vars = map[string]watchedMode{}
+	}
+	m, ok := q.watch.vars[key]
+	if !ok || time.Since(m.at) > modeEvery {
+		v, err := q.gh.Variable(repo, name)
+		if err != nil && ok && m.err == nil {
+			v, err = m.mode, nil
+		}
+		m = watchedMode{mode: v, err: err, at: time.Now()}
+		q.watch.vars[key] = m
 	}
 	return m.mode, m.err
 }
