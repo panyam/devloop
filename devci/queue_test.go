@@ -23,9 +23,10 @@ type fakeGH struct {
 	vars       map[string]string // "<repo> <name>" -> any other variable
 	sarifs     []string          // "<sha12> <ref> <file>"
 	prs        []PRInfo
-	queued     []PRInfo // what QueuedPRs returns
-	required   []string // what RequiredChecks returns
-	unlabelled []int    // PRs RemoveLabel was called on
+	queued     []PRInfo           // what QueuedPRs returns
+	required   []string           // what RequiredChecks returns
+	checks     map[string][]Check // sha -> what Commit returns for it, in place of the default
+	unlabelled []int              // PRs RemoveLabel was called on
 	releases   []ReleaseInfo
 	comments   map[int]string // PR -> its pipeline comment
 	noPRs      bool           // Commit finds no PR
@@ -157,6 +158,9 @@ func (f *fakeGH) Status(_, sha, context, state, desc string) error {
 func (f *fakeGH) Commit(_, sha string) (CommitInfo, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if c, ok := f.checks[sha]; ok {
+		return CommitInfo{Checks: c}, nil
+	}
 	if f.noPRs {
 		return CommitInfo{}, nil
 	}

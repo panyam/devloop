@@ -186,6 +186,7 @@ type Queue struct {
 	gh     GitHub
 	ready  chan *Job
 	heavy  chan *Job // heavy jobs, one at a time, so light runs never wait behind them
+	mq     mqState   // each repo's merge queue (#122)
 	mu     sync.Mutex
 	jobs   []*Job
 	nextID int
@@ -573,7 +574,7 @@ func (q *Queue) execute(ctx context.Context, j *Job) (state, msg string) {
 		args = append(args, "--target", "ci-heavy", "--context", HeavyContext)
 		env = append(env, "LOCAL_CI_NO_COMMENT=1", "LOCAL_CI_NO_REPORT=1")
 	}
-	if j.Kind == KindMain || j.Kind == KindHeavy {
+	if j.Kind == KindMain || j.Kind == KindHeavy || j.Kind == KindBatch {
 		// The commit's own pin, run as the hook runs it: scripts/local-ci local-ci <args>.
 		if _, err := os.Stat(filepath.Join(wt, "scripts", "local-ci")); err != nil {
 			fmt.Fprintf(logf, "local-ci serve: %s has no scripts/local-ci\n", short(j.SHA))

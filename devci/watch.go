@@ -122,6 +122,9 @@ func (q *Queue) Scan() []Watched {
 			r.Why = "couldn't read CI_MODE: " + err.Error()
 			continue
 		}
+		if r.Queue.On {
+			q.stepQueue(r.Repo, r.Dir, r.Branch, mode, r.Queue.Max)
+		}
 		if mode != "local" {
 			r.Why = notLocalWhy(mode, r.pushed)
 			continue
