@@ -42,6 +42,8 @@
 - `make install-devci` installs devci, the local-ci daemon, and `devci install` restarts it. Run
   both: `devci install` copies `~/go/bin/devci`, so alone it restarts the old binary. Its notes
   are in `devci/CLAUDE.md`.
+- `cmd/ciaffected` picks the CI groups a change needs (agni#2544). Its contract is
+  `cmd/ciaffected/README.md`. Repos pin it by tag, so a change there needs a tag and their bump.
 - A PR's screenshots go on an orphan `pr-assets/<N>` branch under `pr-<N>/`, never merged (PR 97).
 - `make install` rewrites the tracked `.LAST_BUILT_AT`, and dagbump refuses to release with
   uncommitted changes. Restore the file with `git checkout .LAST_BUILT_AT` before releasing.

@@ -182,7 +182,18 @@ creation, visibility, default branches, branch protection and deletion. It has i
 dotfiles repo and keeps that script's cache layout (issue 71). User docs are in
 `cmd/forgemirror/README.md`.
 
-## 9. Progress & Next Steps
+## 9. ciaffected
+
+`cmd/ciaffected` and `ciaffected/` pick the CI groups and Go packages a change needs, so a PR run
+skips what the change can't break (panyam/agni#2544). A repo declares its groups in
+`ci/affected.yaml`. The tool maps each changed file to a group's globs or to its Go package, then
+follows the import graph from `go list` to every importer, test imports and other modules included.
+A file nothing claims, or a git or `go list` failure, selects everything, and a merge-queue batch
+runs with `--all`. `replay` checks the map against past failed runs. A repo pins it with
+`go run github.com/panyam/devloop/cmd/ciaffected@<tag>`. The contract is
+`cmd/ciaffected/README.md`.
+
+## 10. Progress & Next Steps
 
 **Current Status (as of 2025-08-01):**
 - ✅ All core functionalities fully implemented and tested
