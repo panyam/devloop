@@ -23,6 +23,7 @@ type fakeGH struct {
 	vars       map[string]string // "<repo> <name>" -> any other variable
 	sarifs     []string          // "<sha12> <ref> <file>"
 	prs        []PRInfo
+	queued     []PRInfo // what QueuedPRs returns
 	releases   []ReleaseInfo
 	comments   map[int]string // PR -> its pipeline comment
 	noPRs      bool           // Commit finds no PR
@@ -42,6 +43,12 @@ func (f *fakeGH) PRs(repo string) ([]PRInfo, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]PRInfo(nil), f.prs...), nil
+}
+
+func (f *fakeGH) QueuedPRs(_, _ string) ([]PRInfo, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]PRInfo(nil), f.queued...), nil
 }
 
 func (f *fakeGH) Releases(repo string) ([]ReleaseInfo, error) {

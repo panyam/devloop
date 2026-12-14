@@ -116,6 +116,8 @@ type GitHub interface {
 	UploadSARIF(repo, sha, ref, path string) error
 	// PRs returns the repo's most recently updated pull requests, newest first.
 	PRs(repo string) ([]PRInfo, error)
+	// QueuedPRs returns the repo's open pull requests that carry label, lowest number first.
+	QueuedPRs(repo, label string) ([]PRInfo, error)
 	// Releases returns the repo's newest GitHub Releases, newest first.
 	Releases(repo string) ([]ReleaseInfo, error)
 	// CreatePR opens a pull request from head into base.

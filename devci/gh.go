@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"sort"
 	"strings"
 	"time"
 )
@@ -196,6 +197,37 @@ func (g GH) PRs(repo string) ([]PRInfo, error) {
 		}
 		out = append(out, pr)
 	}
+	return out, nil
+}
+
+// QueuedPRs reads up to 100 open pull requests, oldest first, and keeps those labelled label.
+// One call covers a queue, since the pulls list carries each PR's labels and head.
+func (g GH) QueuedPRs(repo, label string) ([]PRInfo, error) {
+	var raw []struct {
+		Number int    `json:"number"`
+		Title  string `json:"title"`
+		URL    string `json:"html_url"`
+		Labels []struct {
+			Name string `json:"name"`
+		} `json:"labels"`
+		Head struct {
+			SHA string `json:"sha"`
+			Ref string `json:"ref"`
+		} `json:"head"`
+	}
+	if err := g.json(&raw, "QueuedPRs", repo, "repos/"+repo+"/pulls?state=open&sort=created&direction=asc&per_page=100"); err != nil {
+		return nil, err
+	}
+	var out []PRInfo
+	for _, p := range raw {
+		for _, l := range p.Labels {
+			if l.Name == label {
+				out = append(out, PRInfo{Number: p.Number, Title: p.Title, State: "open", URL: p.URL, Head: p.Head.SHA, Branch: p.Head.Ref})
+				break
+			}
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Number < out[j].Number })
 	return out, nil
 }
 
