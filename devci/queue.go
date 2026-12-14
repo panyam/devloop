@@ -118,6 +118,11 @@ type GitHub interface {
 	PRs(repo string) ([]PRInfo, error)
 	// QueuedPRs returns the repo's open pull requests that carry label, lowest number first.
 	QueuedPRs(repo, label string) ([]PRInfo, error)
+	// RequiredChecks returns the check and status names branch protection requires on branch,
+	// none when the branch has no protection or requires none.
+	RequiredChecks(repo, branch string) ([]string, error)
+	// RemoveLabel takes label off the PR. A label it doesn't have is no error.
+	RemoveLabel(repo string, pr int, label string) error
 	// Releases returns the repo's newest GitHub Releases, newest first.
 	Releases(repo string) ([]ReleaseInfo, error)
 	// CreatePR opens a pull request from head into base.

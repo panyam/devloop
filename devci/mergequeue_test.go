@@ -108,3 +108,44 @@ func TestBuildBatchWithEveryPRDroppedIsTheBase(t *testing.T) {
 		t.Errorf("every PR dropped: %+v %v", b, err)
 	}
 }
+
+// ghAnswering puts a gh on PATH that prints answer, or prints it to stderr and fails when fail
+// is set, and logs its arguments. It returns the log.
+func ghAnswering(t *testing.T, answer string, fail bool) string {
+	t.Helper()
+	dir := t.TempDir()
+	log := filepath.Join(dir, "calls")
+	script := "#!/bin/sh\necho \"$*\" >> " + log + "\n"
+	if fail {
+		script += "echo '" + answer + "'\necho 'gh: Not Found (HTTP 404)' >&2\nexit 1\n"
+	} else {
+		script += "echo '" + answer + "'\n"
+	}
+	os.WriteFile(filepath.Join(dir, "gh"), []byte(script), 0o755)
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("GH_TOKEN", "")
+	return log
+}
+
+func TestRequiredChecks(t *testing.T) {
+	ghAnswering(t, `{"contexts": ["ci/local", "scan"], "checks": [{"context": "scan"}, {"context": "browser-test (1/5)"}]}`, false)
+	got, err := GH{}.RequiredChecks("panyam/fake", "main")
+	if err != nil || strings.Join(got, ",") != "ci/local,scan,browser-test (1/5)" {
+		t.Errorf("RequiredChecks = %q, %v", got, err)
+	}
+
+	ghAnswering(t, `{"message": "Branch not protected"}`, true)
+	if got, err := (GH{}).RequiredChecks("panyam/fake", "main"); err != nil || got != nil {
+		t.Errorf("an unprotected branch: %q, %v", got, err)
+	}
+}
+
+func TestRemoveLabelIgnoresAMissingLabel(t *testing.T) {
+	log := ghAnswering(t, `{"message": "Label does not exist"}`, true)
+	if err := (GH{}).RemoveLabel("panyam/fake", 12, "queue"); err != nil {
+		t.Errorf("RemoveLabel on a PR without the label: %v", err)
+	}
+	if b, _ := os.ReadFile(log); !strings.Contains(string(b), "-X DELETE repos/panyam/fake/issues/12/labels/queue") {
+		t.Errorf("calls: %s", b)
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -229,6 +230,47 @@ func (g GH) QueuedPRs(repo, label string) ([]PRInfo, error) {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Number < out[j].Number })
 	return out, nil
+}
+
+// RequiredChecks reads the branch's required status checks. GitHub answers 404 for a branch
+// without protection, or without required checks.
+func (g GH) RequiredChecks(repo, branch string) ([]string, error) {
+	var v struct {
+		Contexts []string `json:"contexts"`
+		Checks   []struct {
+			Context string `json:"context"`
+		} `json:"checks"`
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	out, err := g.api(ctx, "RequiredChecks", repo, true, nil, "repos/"+repo+"/branches/"+branch+"/protection/required_status_checks")
+	if err != nil {
+		if strings.Contains(string(out), "Not Found") || strings.Contains(err.Error(), "HTTP 404") {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("reading %s's required checks on %s: %w", repo, branch, err)
+	}
+	if err := json.Unmarshal(out, &v); err != nil {
+		return nil, err
+	}
+	names := append([]string(nil), v.Contexts...)
+	for _, c := range v.Checks {
+		if !slices.Contains(names, c.Context) {
+			names = append(names, c.Context)
+		}
+	}
+	return names, nil
+}
+
+// RemoveLabel deletes the label from the PR's issue. GitHub answers 404 when it isn't there.
+func (g GH) RemoveLabel(repo string, pr int, label string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	out, err := g.api(ctx, "RemoveLabel", repo, false, nil, "-X", "DELETE", fmt.Sprintf("repos/%s/issues/%d/labels/%s", repo, pr, label))
+	if err != nil && !strings.Contains(string(out), "Not Found") && !strings.Contains(err.Error(), "HTTP 404") {
+		return err
+	}
+	return nil
 }
 
 // Releases reads the 30 newest GitHub Releases.

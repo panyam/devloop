@@ -24,6 +24,8 @@ type fakeGH struct {
 	sarifs     []string          // "<sha12> <ref> <file>"
 	prs        []PRInfo
 	queued     []PRInfo // what QueuedPRs returns
+	required   []string // what RequiredChecks returns
+	unlabelled []int    // PRs RemoveLabel was called on
 	releases   []ReleaseInfo
 	comments   map[int]string // PR -> its pipeline comment
 	noPRs      bool           // Commit finds no PR
@@ -49,6 +51,25 @@ func (f *fakeGH) QueuedPRs(_, _ string) ([]PRInfo, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]PRInfo(nil), f.queued...), nil
+}
+
+func (f *fakeGH) RequiredChecks(_, _ string) ([]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.required...), nil
+}
+
+func (f *fakeGH) RemoveLabel(_ string, pr int, _ string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.unlabelled = append(f.unlabelled, pr)
+	for i, p := range f.queued {
+		if p.Number == pr {
+			f.queued = append(f.queued[:i:i], f.queued[i+1:]...)
+			break
+		}
+	}
+	return nil
 }
 
 func (f *fakeGH) Releases(repo string) ([]ReleaseInfo, error) {
