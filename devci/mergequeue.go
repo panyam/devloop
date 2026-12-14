@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -380,4 +381,47 @@ func prList(prs []PRInfo) string {
 		s[i] = fmt.Sprintf("#%d", pr.Number)
 	}
 	return strings.Join(s, ", ")
+}
+
+// QueueView is one repo's merge queue as the dashboard shows it.
+type QueueView struct {
+	Repo    string    `json:"repo"`
+	Branch  string    `json:"branch,omitempty"` // the batch in flight, empty when idle
+	PRs     string    `json:"prs,omitempty"`    // its PRs, "#1, #2"
+	Job     int       `json:"job,omitempty"`    // its run here, in local mode
+	Started time.Time `json:"started,omitzero"`
+	Next    []string  `json:"next,omitempty"` // the halves of a failed batch still to test
+	Last    string    `json:"last,omitempty"`
+}
+
+// Queues returns each repo's merge queue that has done something since the daemon started,
+// sorted by repo.
+func (q *Queue) Queues() []QueueView {
+	q.mq.mu.Lock()
+	repos := make(map[string]*repoQueue, len(q.mq.repos))
+	for k, v := range q.mq.repos {
+		repos[k] = v
+	}
+	q.mq.mu.Unlock()
+	var out []QueueView
+	for repo, rq := range repos {
+		rq.mu.Lock()
+		v := QueueView{Repo: repo, Branch: rq.Branch, Job: rq.Job, Started: rq.Started, Last: rq.Last}
+		if rq.Batch != nil {
+			v.PRs = prList(rq.Batch.PRs)
+		}
+		for _, half := range rq.Pending {
+			s := make([]string, len(half))
+			for i, n := range half {
+				s[i] = fmt.Sprintf("#%d", n)
+			}
+			v.Next = append(v.Next, strings.Join(s, ", "))
+		}
+		rq.mu.Unlock()
+		if v.Branch != "" || v.Last != "" || len(v.Next) > 0 {
+			out = append(out, v)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Repo < out[j].Repo })
+	return out
 }

@@ -2,7 +2,11 @@ package devci
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -407,5 +411,36 @@ func TestBatchVerdict(t *testing.T) {
 		if done, passed := batchVerdict(tc.checks, tc.required); done != tc.done || passed != tc.passed {
 			t.Errorf("%s: done %v passed %v, want %v %v", tc.name, done, passed, tc.done, tc.passed)
 		}
+	}
+}
+
+func TestDashboardShowsTheQueue(t *testing.T) {
+	f, q := queueOn(t, "github")
+	openPR(t, f, 1, map[string]string{"one": "1"})
+	openPR(t, f, 2, map[string]string{"two": "2"})
+	srv := httptest.NewServer(Handler(q))
+	defer srv.Close()
+	q.Scan()
+	branch := q.repoQueue("panyam/fake").Branch
+
+	resp, err := http.Get(srv.URL + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if page := string(b); !strings.Contains(page, `<div id="queues">`) || !strings.Contains(page, "testing <code>"+branch+"</code> with #1, #2") {
+		t.Errorf("/ lacks the queue; got:\n%s", page)
+	}
+
+	resp, err = http.Get(srv.URL + "/queues")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var queues []QueueView
+	json.NewDecoder(resp.Body).Decode(&queues)
+	resp.Body.Close()
+	if len(queues) != 1 || queues[0].Branch != branch || queues[0].PRs != "#1, #2" {
+		t.Errorf("/queues = %+v", queues)
 	}
 }

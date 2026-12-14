@@ -82,6 +82,10 @@ func Handler(q *Queue) http.Handler {
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(repos)
 	})
+	mux.HandleFunc("GET /queues", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(q.Queues())
+	})
 	mux.HandleFunc("POST /repos", func(w http.ResponseWriter, r *http.Request) {
 		if !jsonBody(w, r) {
 			return
@@ -134,7 +138,17 @@ func Handler(q *Queue) http.Handler {
 			}
 			repos = kept
 		}
-		v := listView{Repo: repo, Jobs: q.listRows(jobs, watched), Watched: watched, ScannedAt: at, Repos: repos, Keep: q.keep()}
+		queues := q.Queues()
+		if repo != "" {
+			kept := queues[:0]
+			for _, v := range queues {
+				if v.Repo == repo {
+					kept = append(kept, v)
+				}
+			}
+			queues = kept
+		}
+		v := listView{Repo: repo, Jobs: q.listRows(jobs, watched), Watched: watched, ScannedAt: at, Repos: repos, Keep: q.keep(), Queues: queues}
 		if err := listPage.Execute(w, v); err != nil {
 			log.Printf("local-ci serve: the run list stopped part way: %v", err)
 		}
@@ -360,6 +374,7 @@ type listView struct {
 	ScannedAt time.Time
 	Repos     []RepoStatus // from the last Scan
 	Keep      int          // how many finished runs the daemon keeps
+	Queues    []QueueView  // merge queues with a batch in flight or a last action
 }
 
 // listRow is a run with what the list's chips filter on.
@@ -609,6 +624,8 @@ var listPage = template.Must(template.New("list").Funcs(funcs).Parse(`{{define "
 <p><a href="/pipeline{{if .Repo}}?repo={{.Repo}}{{end}}">Pipeline</a>: where each PR is, from light CI to release. <a href="/tree">Tree</a>: every repo in dagbump's graph, with what's unreleased, lagging and running.{{if .Repo}} <a href="/">All repos</a>{{end}}</p>
 <div id="watched">{{if .Watched}}<p class="watched">Watching {{range $i, $w := .Watched}}{{if $i}}, {{end}}<a href="/?repo={{$w.Repo}}">{{$w.Repo}}</a> <code>{{$w.Branch}}</code> at <code>{{short $w.Head}}</code>{{end}}. Checked {{ago .ScannedAt}}.</p>
 {{else}}<p class="watched">Watching no repos yet. Open Repos below to see why for each repo with a run here.</p>{{end}}</div>
+{{if .Queues}}<div id="queues"><p class="watched">Merge queue:</p><ul>{{range .Queues}}<li><a href="/?repo={{.Repo}}">{{.Repo}}</a>: {{if .Branch}}testing <code>{{.Branch}}</code> with {{.PRs}}{{if .Job}}, <a href="/runs/{{.Job}}">run #{{.Job}}</a>{{end}}, started {{ago .Started}}.{{else}}no batch in flight.{{end}}{{range .Next}} Then {{.}}.{{end}}{{with .Last}} Last: {{.}}.{{end}}</li>
+{{end}}</ul></div>{{end}}
 <details id="repos"><summary>Repos: {{len .Repos}} onboarded or with runs here. The watcher runs merges on the default branch of each watched repo.</summary>
 {{if .Repos}}<table><thead><tr><th>Repo</th><th>CI_MODE</th><th>Queue</th><th>Clone</th><th>Default branch</th><th>Last run</th><th>Watched</th></tr></thead>
 <tbody>{{range .Repos}}<tr><td><a href="/?repo={{.Repo}}">{{.Repo}}</a></td><td>{{with .ModeText}}<code>{{.}}</code>{{end}}</td><td>{{.QueueText}}</td><td>{{if .Dir}}<code>{{.Dir}}</code>{{else}}none{{end}}</td><td>{{with .Branch}}<code>{{.}}</code>{{end}}</td>
