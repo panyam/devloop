@@ -32,10 +32,10 @@ type Edge struct {
 	// ReplaceVersion is set when that replace names a version on its left
 	// side, so it only applies while the requirement stays at that version.
 	ReplaceVersion string
-	// Pseudo is set when a Go requirement is a pseudo-version, such as a
+	// PinsUnreleased is set when a Go requirement is a pseudo-version, such as a
 	// pin to an untagged commit by dagbump dev push. To must release
 	// before From can.
-	Pseudo bool
+	PinsUnreleased bool
 }
 
 // ResolvesLocally reports whether a local replace still covers the edge once
@@ -146,7 +146,7 @@ func NewGraph(m *Manifest, projects []*Project) (*Graph, error) {
 						ReplaceVersion: mod.ReplaceVersions[req],
 					}
 					e.Lagging = e.Latest != "" && semver.Compare(e.Latest, e.Required) > 0
-					e.Pseudo = module.IsPseudoVersion(e.Required)
+					e.PinsUnreleased = module.IsPseudoVersion(e.Required)
 					if e.LocalReplace != "" && e.Propagates && o.u.Project != p {
 						if e.ReplaceVersion != "" {
 							if pinned[o.u.Project.Name] == nil {
@@ -502,7 +502,7 @@ func (g *Graph) Plan(opts PlanOptions) (*Plan, error) {
 	}
 	for i := 0; i < len(queue); i++ {
 		for _, e := range g.Deps[queue[i]] {
-			if e.Pseudo {
+			if e.PinsUnreleased {
 				addSeed(e.To)
 			}
 		}

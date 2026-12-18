@@ -747,7 +747,7 @@ func (g *Graph) Release(u *Unit, r *Runner, opts ReleaseOptions) (*ReleasePlan, 
 		return nil, fmt.Errorf("%s lags its dependencies (%s); run `dagbump update %s` first", u.Name, strings.Join(s, "; "), u.Name)
 	}
 	for _, e := range g.Deps[u] {
-		if e.Pseudo {
+		if e.PinsUnreleased {
 			return nil, fmt.Errorf("%s: %s requires %s %s, an untagged commit; release %s first (dagbump plan %s includes it)", u.Name, depFile(e), e.Module, e.Required, e.To.Name, u.Name)
 		}
 	}
