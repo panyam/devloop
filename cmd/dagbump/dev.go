@@ -22,7 +22,7 @@ tracked file changes.
 With no project, dev works on the repo holding the current folder, even when
 that is a worktree other than the manifest's clone.`,
 	}
-	c.AddCommand(devOnCmd(), devOffCmd(), devStatusCmd())
+	c.AddCommand(devOnCmd(), devOffCmd(), devPushCmd(), devStatusCmd())
 	return c
 }
 
@@ -110,19 +110,30 @@ such as a feature worktree.`,
 }
 
 func devOffCmd() *cobra.Command {
-	var dryRun bool
+	var dryRun, pin bool
+	var pinOpts dagbump.DevPinOptions
 	c := &cobra.Command{
 		Use:   "off [project]",
 		Short: "Remove a repo's dev links",
-		Args:  cobra.MaximumNArgs(1),
+		Long: `--pin first pins Go requires to the linked clones' pushed HEADs and commits
+the pins, as dev push does without the push. --only and --all pick the clones
+as they do for dev push.`,
+		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			g, name, err := devGraph(optArg(args))
 			if err != nil {
 				return err
 			}
 			p := g.Project(name)
+			r := &dagbump.Runner{DryRun: dryRun, Out: os.Stdout}
+			if pin {
+				fmt.Printf("pin %s\n", name)
+				if _, err := g.DevPin(p, r, pinOpts); err != nil {
+					return err
+				}
+			}
 			fmt.Printf("dev off %s\n", name)
-			s, err := dagbump.DevOff(p.Dir, &dagbump.Runner{DryRun: dryRun, Out: os.Stdout})
+			s, err := dagbump.DevOff(p.Dir, r)
 			if err != nil {
 				return err
 			}
@@ -133,7 +144,54 @@ func devOffCmd() *cobra.Command {
 		},
 	}
 	c.Flags().BoolVar(&dryRun, "dry-run", false, "print the steps only")
+	c.Flags().BoolVar(&pin, "pin", false, "pin Go requires to the linked clones' HEADs first")
+	pinFlags(c, &pinOpts)
 	return c
+}
+
+func devPushCmd() *cobra.Command {
+	var dryRun bool
+	var opts dagbump.DevPinOptions
+	c := &cobra.Command{
+		Use:   "push [project]",
+		Short: "Pin Go requires to the linked clones' pushed HEADs, commit, and push",
+		Long: `It pins the clones whose HEAD moved since dev on, which are the ones changed
+for this work. --only names the clones to pin, and --all pins every link.
+
+Each Go require on a picked module moves to that clone's HEAD with go get: a
+HEAD at a tag pins to the tag, and an untagged HEAD to a pseudo-version, which
+plan and release treat as needing a release first. The commit is "Pin dev
+deps". The dev links stay, so CI builds the pins while you keep building the
+clones.
+
+It refuses when the repo has uncommitted changes, when a linked clone has
+uncommitted changes or an unpushed HEAD, and when a linked npm package has
+commits since its last release. npm links pin only to releases.`,
+		Args: cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			g, name, err := devGraph(optArg(args))
+			if err != nil {
+				return err
+			}
+			fmt.Printf("dev push %s\n", name)
+			subject, err := g.DevPush(g.Project(name), &dagbump.Runner{DryRun: dryRun, Out: os.Stdout}, opts)
+			if err != nil {
+				return err
+			}
+			if subject != "" {
+				fmt.Printf("done: %s\n", subject)
+			}
+			return nil
+		},
+	}
+	c.Flags().BoolVar(&dryRun, "dry-run", false, "print the steps only")
+	pinFlags(c, &opts)
+	return c
+}
+
+func pinFlags(c *cobra.Command, opts *dagbump.DevPinOptions) {
+	c.Flags().StringSliceVar(&opts.Only, "only", nil, "pin only these linked projects, moved or not")
+	c.Flags().BoolVar(&opts.All, "all", false, "pin every linked project")
 }
 
 func devStatusCmd() *cobra.Command {
@@ -173,6 +231,9 @@ func printDevLinks(s *dagbump.DevState) error {
 			return err
 		}
 		var state []string
+		if l.Head != "" && head != l.Head {
+			state = append(state, "moved since dev on")
+		}
 		if dirty {
 			state = append(state, "uncommitted changes")
 		}

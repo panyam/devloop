@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"golang.org/x/mod/modfile"
+	"golang.org/x/mod/module"
 	"golang.org/x/mod/semver"
 )
 
@@ -25,6 +26,9 @@ type DevLink struct {
 	Modules map[string]string `json:"modules,omitempty"`
 	// Npm maps each public npm package name of the project to its absolute folder.
 	Npm map[string]string `json:"npm,omitempty"`
+	// Head is the clone's HEAD when dev on first linked it. DevPin pins only
+	// clones that have moved past it, unless told otherwise.
+	Head string `json:"head,omitempty"`
 }
 
 // NpmLink is one installed package entry that dev mode points at a clone.
@@ -314,6 +318,22 @@ func ReadDevState(dir string) (*DevState, error) {
 // no tracked file.
 func (d *DevPlan) Apply(r *Runner) (*DevState, error) {
 	dir := d.Project.Dir
+	old, err := ReadDevState(dir)
+	if err != nil {
+		return nil, err
+	}
+	for _, l := range d.Links {
+		if old != nil {
+			for _, o := range old.Links {
+				if o.Project == l.Project && o.Dir == l.Dir {
+					l.Head = o.Head
+				}
+			}
+		}
+		if l.Head == "" {
+			l.Head, _ = git(l.Dir, "rev-parse", "HEAD")
+		}
+	}
 	if !r.DryRun {
 		if _, err := DevOff(dir, &Runner{Out: io.Discard}); err != nil {
 			return nil, err
@@ -486,4 +506,222 @@ func relOrAbs(base, p string) string {
 		return rel
 	}
 	return CompactPath(p)
+}
+
+// DevPinOptions picks the links DevPin pins. By default it pins the clones
+// whose HEAD moved since dev on, which are the ones changed for this work.
+type DevPinOptions struct {
+	// Only names the linked projects to pin, moved or not.
+	Only []string
+	// All pins every linked project.
+	All bool
+}
+
+// DevPin pins the repo's Go requires on linked modules to each picked
+// clone's HEAD with go get, tidies, and commits "Pin dev deps". A HEAD at a
+// tag pins to the tag, and an untagged HEAD pins to a pseudo-version, which
+// plan later releases. A require already at HEAD stays as it is.
+//
+// It refuses when the repo has uncommitted changes, so the commit holds only
+// the pins. It refuses a linked clone that has uncommitted changes or a HEAD
+// no remote branch contains, since CI could not fetch the commit. It refuses
+// a linked npm package with commits since its last release: npm links pin to
+// releases only, so release it first. It returns the commit subject, or ""
+// when nothing moved.
+func (g *Graph) DevPin(p *Project, r *Runner, opts DevPinOptions) (string, error) {
+	s, err := ReadDevState(p.Dir)
+	if err != nil {
+		return "", err
+	}
+	if s == nil {
+		return "", fmt.Errorf("%s is not in dev mode", p.Name)
+	}
+	if p.Dirty {
+		return "", fmt.Errorf("%s has uncommitted changes; commit them first, so the pin commit holds only the pins", p.Name)
+	}
+	r.Env, r.Base = g.goEnv(), p.Dir
+
+	only := map[string]bool{}
+	for _, n := range opts.Only {
+		only[n] = true
+	}
+	picked := map[string]bool{}
+	for _, l := range s.Links {
+		switch {
+		case len(only) > 0:
+			picked[l.Project] = only[l.Project]
+			delete(only, l.Project)
+		case opts.All:
+			picked[l.Project] = true
+		default:
+			head, _ := git(l.Dir, "rev-parse", "HEAD")
+			picked[l.Project] = head != l.Head
+		}
+	}
+	if len(only) > 0 {
+		return "", fmt.Errorf("--only %s: not linked from %s", strings.Join(sortedKeys(only), ","), p.Name)
+	}
+	byModule := map[string]*DevLink{}
+	for _, l := range s.Links {
+		if !picked[l.Project] {
+			continue
+		}
+		for mod := range l.Modules {
+			byModule[mod] = l
+		}
+	}
+	var problems []string
+	heads := map[*DevLink]string{}
+	checked := map[*DevLink]bool{}
+	check := func(l *DevLink) {
+		if checked[l] {
+			return
+		}
+		checked[l] = true
+		head, dirty, pushed, err := DevLinkHealth(l.Dir)
+		switch {
+		case err != nil:
+			problems = append(problems, err.Error())
+		case dirty:
+			problems = append(problems, fmt.Sprintf("%s (%s) has uncommitted changes", l.Project, CompactPath(l.Dir)))
+		case !pushed:
+			problems = append(problems, fmt.Sprintf("%s (%s): push HEAD %s first", l.Project, CompactPath(l.Dir), head[:12]))
+		default:
+			heads[l] = head
+		}
+	}
+	type pin struct{ dir, mod, head, project string }
+	var pins []pin
+	for _, m := range p.Modules {
+		for _, req := range sortedKeys(m.Requires) {
+			l := byModule[req]
+			if l == nil {
+				continue
+			}
+			check(l)
+			head := heads[l]
+			if head == "" || pinnedAt(l, req, m.Requires[req], g) == head {
+				continue
+			}
+			pins = append(pins, pin{m.Dir, req, head, l.Project})
+		}
+	}
+	var pickedLinks []*DevLink
+	for _, l := range s.Links {
+		if picked[l.Project] {
+			pickedLinks = append(pickedLinks, l)
+		}
+	}
+	for _, n := range s.Npm {
+		if msg := g.npmUnreleased(n, pickedLinks); msg != "" {
+			problems = append(problems, msg)
+		}
+	}
+	if len(problems) > 0 {
+		return "", fmt.Errorf("can't pin %s:\n  %s", p.Name, strings.Join(problems, "\n  "))
+	}
+	if len(pins) == 0 {
+		r.Note("%s: nothing to pin; no picked clone has moved past the require", p.Name)
+		return "", nil
+	}
+	touched := map[string]bool{}
+	pinned := map[string]string{}
+	for _, pn := range pins {
+		if err := r.Step(filepath.Join(p.Dir, pn.dir), fmt.Sprintf("go get %s@%s", pn.mod, pn.head)); err != nil {
+			return "", err
+		}
+		touched[pn.dir] = true
+		pinned[pn.project] = pn.head[:12]
+	}
+	if err := tidy(p, r, touched); err != nil {
+		return "", err
+	}
+	subject := "Pin dev deps"
+	var body []string
+	for _, name := range sortedKeys(pinned) {
+		body = append(body, name+" "+pinned[name])
+	}
+	cmd := fmt.Sprintf("git add -u && git commit -q -m %s -m %s", shellQuote(subject), shellQuote(strings.Join(body, "\n")))
+	if err := r.Step(p.Dir, cmd); err != nil {
+		return "", err
+	}
+	return subject, nil
+}
+
+// pinnedAt is the commit a require resolves to in the linked clone: the
+// commit of its tag, or the revision of a pseudo-version. It is "" when
+// neither resolves.
+func pinnedAt(l *DevLink, mod, version string, g *Graph) string {
+	if module.IsPseudoVersion(version) {
+		rev, err := module.PseudoVersionRev(version)
+		if err != nil {
+			return ""
+		}
+		full, err := git(l.Dir, "rev-parse", "--verify", "-q", rev+"^{commit}")
+		if err != nil {
+			return ""
+		}
+		return full
+	}
+	prefix := ""
+	if q := g.Project(l.Project); q != nil {
+		for _, m := range q.Modules {
+			if m.Path == mod {
+				prefix = m.TagPrefix
+			}
+		}
+	}
+	full, err := git(l.Dir, "rev-parse", "--verify", "-q", TagName(prefix, version)+"^{commit}")
+	if err != nil {
+		return ""
+	}
+	return full
+}
+
+// npmUnreleased names a linked npm package whose folder has commits since
+// its unit's last release, or returns "".
+func (g *Graph) npmUnreleased(n *NpmLinkState, links []*DevLink) string {
+	for _, l := range links {
+		if l.Npm[n.Package] == "" {
+			continue
+		}
+		q := g.Project(l.Project)
+		if q == nil {
+			return ""
+		}
+		for _, u := range q.Units {
+			for _, pkg := range u.Npm {
+				if pkg.Name != n.Package {
+					continue
+				}
+				base := q.baseTag(u)
+				if base == "" {
+					return fmt.Sprintf("npm package %s has never been released; release %s first (dagbump dev off --release)", n.Package, u.Name)
+				}
+				spec := "."
+				if pkg.Dir != "" {
+					spec = pkg.Dir
+				}
+				out, err := git(l.Dir, "rev-list", "--count", base+"..HEAD", "--", spec)
+				if err == nil && out != "0" {
+					return fmt.Sprintf("npm package %s has %s commit(s) since %s; npm links pin only to releases, so release %s first (dagbump dev off --release)", n.Package, out, base, u.Name)
+				}
+				return ""
+			}
+		}
+	}
+	return ""
+}
+
+// DevPush runs DevPin and pushes the repo's branch. The dev links stay.
+func (g *Graph) DevPush(p *Project, r *Runner, opts DevPinOptions) (string, error) {
+	subject, err := g.DevPin(p, r, opts)
+	if err != nil {
+		return "", err
+	}
+	push := "git push"
+	if _, err := git(p.Dir, "rev-parse", "--abbrev-ref", "@{upstream}"); err != nil {
+		push = "git push -u origin HEAD"
+	}
+	return subject, r.Step(p.Dir, push)
 }

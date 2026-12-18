@@ -169,3 +169,135 @@ func TestDevOnPointsAnInstalledPackageAtTheClone(t *testing.T) {
 		t.Fatalf("after dev off the entry points at %q, want ../.pnpm/kit", to)
 	}
 }
+
+func bareRemote(t *testing.T, dir string) {
+	t.Helper()
+	bare := t.TempDir()
+	sh(t, bare, "git init -q --bare")
+	sh(t, dir, "git remote set-url origin "+bare+" && git push -q origin main --tags")
+}
+
+// devPinFixture: app requires mid v0.2.0, which requires base v0.1.0. Each
+// has a bare remote, and app is in dev mode. mid gets an unpushed commit
+// before dev on when ahead is set, and after it when moved is set.
+func devPinFixture(t *testing.T, ahead, moved bool) (*Graph, string) {
+	t.Helper()
+	root := t.TempDir()
+	base := repo(t, root, "base", map[string]string{"go.mod": gomod("example.com/base")}, "v0.1.0")
+	mid := repo(t, root, "mid", map[string]string{"go.mod": gomod("example.com/mid", "example.com/base v0.1.0")}, "v0.2.0")
+	app := repo(t, root, "app", map[string]string{"go.mod": gomod("example.com/app", "example.com/mid v0.2.0")})
+	m := manifestFor(t, root)
+	for _, d := range []string{base, mid, app} {
+		bareRemote(t, d)
+	}
+	if ahead {
+		commitFile(t, mid, "g.go", "feat: more")
+	}
+	g, err := BuildGraph(m)
+	must(t, err)
+	plan, err := g.DevLinks("app", nil)
+	must(t, err)
+	_, err = plan.Apply(&Runner{Out: io.Discard})
+	must(t, err)
+	if moved {
+		commitFile(t, mid, "h.go", "feat: change for app")
+	}
+	return g, mid
+}
+
+func TestDevPinRefusesAnUnpushedClone(t *testing.T) {
+	g, _ := devPinFixture(t, false, true)
+	_, err := g.DevPin(g.Project("app"), &Runner{DryRun: true, Out: io.Discard}, DevPinOptions{})
+	if err == nil || !strings.Contains(err.Error(), "mid") || !strings.Contains(err.Error(), "push HEAD") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestDevPinGoGetsThePushedHead(t *testing.T) {
+	g, mid := devPinFixture(t, false, true)
+	sh(t, mid, "git push -q origin main")
+	head, _ := git(mid, "rev-parse", "HEAD")
+	out := &strings.Builder{}
+	subject, err := g.DevPin(g.Project("app"), &Runner{DryRun: true, Out: out}, DevPinOptions{})
+	must(t, err)
+	if subject != "Pin dev deps" {
+		t.Fatalf("subject = %q", subject)
+	}
+	for _, want := range []string{"go get example.com/mid@" + head, "go mod tidy", "git commit"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("steps lack %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out.String(), "example.com/base@") {
+		t.Errorf("app does not require base, yet it was pinned:\n%s", out)
+	}
+}
+
+func TestDevPinLeavesARequireAtHead(t *testing.T) {
+	g, _ := devPinFixture(t, false, false)
+	out := &strings.Builder{}
+	subject, err := g.DevPin(g.Project("app"), &Runner{DryRun: true, Out: out}, DevPinOptions{All: true})
+	must(t, err)
+	if subject != "" || strings.Contains(out.String(), "go get") {
+		t.Fatalf("mid v0.2.0 is mid's HEAD, yet DevPin = %q:\n%s", subject, out)
+	}
+}
+
+func TestDevPinPicksClonesThatMovedSinceDevOn(t *testing.T) {
+	g, mid := devPinFixture(t, true, false)
+	sh(t, mid, "git push -q origin main")
+	out := &strings.Builder{}
+	subject, err := g.DevPin(g.Project("app"), &Runner{DryRun: true, Out: out}, DevPinOptions{})
+	must(t, err)
+	if subject != "" {
+		t.Fatalf("mid was ahead of v0.2.0 before dev on and has not moved, yet DevPin = %q:\n%s", subject, out)
+	}
+	for _, opts := range []DevPinOptions{{All: true}, {Only: []string{"mid"}}} {
+		out.Reset()
+		subject, err := g.DevPin(g.Project("app"), &Runner{DryRun: true, Out: out}, opts)
+		must(t, err)
+		if subject == "" || !strings.Contains(out.String(), "go get example.com/mid@") {
+			t.Fatalf("%+v: DevPin = %q:\n%s", opts, subject, out)
+		}
+	}
+	if _, err := g.DevPin(g.Project("app"), &Runner{DryRun: true, Out: out}, DevPinOptions{Only: []string{"nope"}}); err == nil {
+		t.Fatal("--only on a project that is not linked should fail")
+	}
+}
+
+func TestDevPinRefusesAnUnreleasedNpmPackage(t *testing.T) {
+	g := npmAppFixture(t, map[string]string{
+		"package.json": `{"name": "web", "private": true, "dependencies": {"@acme/kit": "^1.0.0"}}` + "\n",
+	})
+	web := g.Project("web").Dir
+	must(t, os.MkdirAll(filepath.Join(web, "node_modules", "@acme", "kit"), 0o755))
+	plan, err := g.DevLinks("web", nil)
+	must(t, err)
+	_, err = plan.Apply(&Runner{Out: io.Discard})
+	must(t, err)
+	_, err = g.DevPin(g.Project("web"), &Runner{DryRun: true, Out: io.Discard}, DevPinOptions{Only: []string{"kit"}})
+	if err == nil || !strings.Contains(err.Error(), "@acme/kit has 1 commit(s) since v1.0.0") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestDevPinNeedsDevMode(t *testing.T) {
+	g, err := BuildGraph(cascadeFixture(t))
+	must(t, err)
+	if _, err := g.DevPin(g.Project("app"), &Runner{DryRun: true, Out: io.Discard}, DevPinOptions{}); err == nil || !strings.Contains(err.Error(), "not in dev mode") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestDevOnAgainKeepsTheHeadsItRecorded(t *testing.T) {
+	g, mid := devPinFixture(t, false, true)
+	sh(t, mid, "git push -q origin main")
+	plan, err := g.DevLinks("app", nil)
+	must(t, err)
+	_, err = plan.Apply(&Runner{Out: io.Discard})
+	must(t, err)
+	out := &strings.Builder{}
+	if _, err := g.DevPin(g.Project("app"), &Runner{DryRun: true, Out: out}, DevPinOptions{}); err != nil || !strings.Contains(out.String(), "go get example.com/mid@") {
+		t.Fatalf("after a second dev on, mid no longer counts as moved: %v\n%s", err, out)
+	}
+}
