@@ -31,6 +31,10 @@ type DevLink struct {
 	// Head is the clone's HEAD when dev on first linked it. DevPin pins only
 	// clones that have moved past it, unless told otherwise.
 	Head string `json:"head,omitempty"`
+	// Worktree is set when Dir is a worktree dev on made for this repo,
+	// because the clone could not be shared (see Isolation). dev on again
+	// keeps it, and dev off removes it once it holds nothing unpushed.
+	Worktree bool `json:"worktree,omitempty"`
 }
 
 // NpmLink is one installed package entry that dev mode points at a clone.
@@ -96,21 +100,7 @@ func (g *Graph) DevLinks(name string, to map[string]string) (*DevPlan, error) {
 	if p.LoadErr != nil && len(p.Units) == 0 {
 		return nil, fmt.Errorf("%s: %w", p.Name, p.LoadErr)
 	}
-	seen := map[*Project]bool{p: true}
-	var below []*Project
-	queue := append([]*Unit{}, p.Units...)
-	for len(queue) > 0 {
-		u := queue[0]
-		queue = queue[1:]
-		for _, e := range g.Deps[u] {
-			if q := e.To.Project; !seen[q] {
-				seen[q] = true
-				below = append(below, q)
-				queue = append(queue, q.Units...)
-			}
-		}
-	}
-	sort.Slice(below, func(i, j int) bool { return below[i].Name < below[j].Name })
+	below := g.below(p)
 	for n := range to {
 		found := false
 		for _, q := range below {
