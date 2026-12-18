@@ -3,9 +3,10 @@
 // It serves a dashboard at http://127.0.0.1:7317.
 //
 //	go install github.com/panyam/devloop/cmd/devci@latest
-//	devci install [-workers N]  copies itself to ~/.cache/local-ci/serve/bin and starts at login
-//	                (macOS). -workers sets how many runs go at once; without it the installed
-//	                value stays, or the default of 3
+//	devci install [-workers N] [-per-repo N]  copies itself to ~/.cache/local-ci/serve/bin and
+//	                starts at login (macOS). -workers sets how many runs go at once, and -per-repo
+//	                how many one repo may hold. Without them the installed values stay, or the
+//	                defaults: 3 workers, and half of them per repo
 //	devci status    says whether it answers, and what it's running
 //	devci stop      stops it and removes the login item
 //	devci add [owner/name]     clones a repo for the daemon; with no name, the current folder's
@@ -41,7 +42,7 @@ import (
 	"github.com/panyam/devloop/devci/tree"
 )
 
-const usage = "usage: devci install [-workers N]|status|stop|add [owner/name]|remove owner/name|repos|serve [flags]"
+const usage = "usage: devci install [-workers N] [-per-repo N]|status|stop|add [owner/name]|remove owner/name|repos|serve [flags]"
 
 func main() {
 	if len(os.Args) < 2 {
@@ -116,6 +117,7 @@ func agent(cache, root, url string) *devci.Agent {
 func install(cache, root, url string, args []string) error {
 	fs := flag.NewFlagSet("devci install", flag.ContinueOnError)
 	workers := fs.Int("workers", 0, "runs at once; 0 keeps the installed value, or the default of 3")
+	perRepo := fs.Int("per-repo", 0, "runs one repo may hold at once; 0 keeps the installed value, or half of -workers")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
@@ -132,6 +134,7 @@ func install(cache, root, url string, args []string) error {
 	}
 	a := agent(cache, root, url)
 	a.Workers = *workers
+	a.PerRepo = *perRepo
 	return a.Install()
 }
 

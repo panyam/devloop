@@ -22,7 +22,7 @@ devci install
 - `devci install -workers 10` sets how many runs go at once, the `serve -workers` flag. Without it,
   install keeps the value the installed agent has, or devci's default of 3. Install drops `PATH`
   folders under `.claude/`, since a Claude Code session puts per-session folders there.
-- One repo holds at most half the workers, rounded up (`serve -per-repo N` changes it). Say three
+- One repo holds at most half the workers, rounded up. `devci install -per-repo N` (the `serve -per-repo` flag) changes it, and a reinstall without it keeps the installed value. Say three
   chakra PRs push while devloop's run waits. With 3 workers, chakra gets 2, and devloop's run
   takes the third. A worker takes the oldest queued run whose repo is under its cap.
 - A push run queued longer than `serve -overflow-after` (5m) goes to GitHub Actions, when three

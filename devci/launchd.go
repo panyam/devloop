@@ -31,6 +31,7 @@ type Agent struct {
 	Path       string // PATH for runs, so they find the same go, node, gh and make
 	Manifest   string // dagbump's manifest for /tree, as install found it; empty for devci's default
 	Workers    int    // devci's -workers; 0 keeps the installed plist's value, or devci's default
+	PerRepo    int    // devci's -per-repo; 0 keeps the installed plist's value, or devci's default
 	Domain     string // the launchctl domain, gui/<uid>
 	URL        string // where Install checks /health
 	Out        io.Writer
@@ -57,6 +58,9 @@ func (a *Agent) Plist() string {
 	}
 	if a.Workers > 0 {
 		manifest += fmt.Sprintf("\n    <string>-workers</string><string>%d</string>", a.Workers)
+	}
+	if a.PerRepo > 0 {
+		manifest += fmt.Sprintf("\n    <string>-per-repo</string><string>%d</string>", a.PerRepo)
 	}
 	return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -92,6 +96,9 @@ func (a *Agent) Install() error {
 	if a.Workers == 0 {
 		a.Workers = InstalledWorkers(a.plistPath(Label))
 	}
+	if a.PerRepo == 0 {
+		a.PerRepo = installedInt(a.plistPath(Label), perRepoRe)
+	}
 	if err := os.WriteFile(a.plistPath(Label), []byte(a.Plist()), 0o644); err != nil {
 		return err
 	}
@@ -114,15 +121,21 @@ func (a *Agent) Install() error {
 	return fmt.Errorf("started, but %s doesn't answer yet. Its log is %s", a.URL, filepath.Join(a.Root, "daemon.log"))
 }
 
-var workersRe = regexp.MustCompile(`<string>-workers</string><string>(\d+)</string>`)
+var (
+	workersRe = regexp.MustCompile(`<string>-workers</string><string>(\d+)</string>`)
+	perRepoRe = regexp.MustCompile(`<string>-per-repo</string><string>(\d+)</string>`)
+)
 
 // InstalledWorkers is the -workers value in the plist at path, or 0 when it has none.
-func InstalledWorkers(path string) int {
+func InstalledWorkers(path string) int { return installedInt(path, workersRe) }
+
+// installedInt is the number re captures in the plist at path, or 0 when it has none.
+func installedInt(path string, re *regexp.Regexp) int {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return 0
 	}
-	m := workersRe.FindSubmatch(data)
+	m := re.FindSubmatch(data)
 	if m == nil {
 		return 0
 	}

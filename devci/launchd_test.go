@@ -135,3 +135,37 @@ func TestCleanPathDropsClaudeSessionFolders(t *testing.T) {
 		t.Errorf("CleanPath = %q", got)
 	}
 }
+
+func TestAgentInstallSetsAndKeepsPerRepo(t *testing.T) {
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "devci")
+	os.WriteFile(exe, []byte("binary"), 0o755)
+	agents := filepath.Join(dir, "LaunchAgents")
+	health := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	defer health.Close()
+	install := func(workers, perRepo int) string {
+		t.Helper()
+		l := &fakeLaunchd{loaded: map[string]bool{}, leaving: map[string]bool{}}
+		a := &Agent{
+			Exe: exe, Bin: filepath.Join(dir, "root", "bin", "devci"), Root: filepath.Join(dir, "root"),
+			Agents: agents, Domain: "gui/501", URL: health.URL, Out: io.Discard, Launchctl: l.run,
+			Wait: time.Millisecond, Workers: workers, PerRepo: perRepo,
+		}
+		if err := a.Install(); err != nil {
+			t.Fatal(err)
+		}
+		plist, _ := os.ReadFile(filepath.Join(agents, Label+".plist"))
+		return string(plist)
+	}
+	if got := install(8, 0); strings.Contains(got, "-per-repo") {
+		t.Errorf("with no -per-repo, the plist should leave devci's default:\n%s", got)
+	}
+	want := "<string>-per-repo</string><string>3</string>"
+	if got := install(8, 3); !strings.Contains(got, want) {
+		t.Errorf("plist lacks %q:\n%s", want, got)
+	}
+	got := install(0, 0)
+	if !strings.Contains(got, want) || !strings.Contains(got, "<string>-workers</string><string>8</string>") {
+		t.Errorf("a reinstall without flags should keep -workers 8 and -per-repo 3:\n%s", got)
+	}
+}
