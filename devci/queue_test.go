@@ -575,3 +575,25 @@ func TestRunAfterAKillLeftItsWorktree(t *testing.T) {
 		t.Errorf("run %d = %s: %s", j.ID, j.State, j.Err)
 	}
 }
+
+func TestPerRepoLeavesAWorkerForOtherRepos(t *testing.T) {
+	f := newFixture(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	q := f.queue(ctx, Options{Workers: 2, PerRepo: 1})
+	busy := f.enqueue(q, f.commit("a", map[string]string{"code": "0", "sleep": "2"}), "a")
+	waitFor(t, q, busy.ID, Running)
+	same := f.enqueue(q, f.commit("b", map[string]string{"code": "0"}), "b")
+	other, err := q.Enqueue(Request{Dir: f.clone, Repo: "panyam/other", SHA: f.commit("c", map[string]string{"code": "0"}), Branch: "c", Runner: f.runner})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, q, other.ID, Passed)
+	if got, _ := q.Job(same.ID); got.State != Queued {
+		t.Errorf("panyam/fake already holds its one slot, yet its second run is %s", got.State)
+	}
+	if got, _ := q.Job(busy.ID); got.State != Running {
+		t.Errorf("the first run is %s; the other repo's run should have passed while it ran", got.State)
+	}
+	waitFor(t, q, same.ID, Passed)
+}

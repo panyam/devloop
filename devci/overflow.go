@@ -235,8 +235,7 @@ func runFinished(state string) bool {
 	return true
 }
 
-// wakeWorker hands a run that came back from GitHub to the light workers again. A worker skips
-// a copy of it that's no longer queued.
-func (q *Queue) wakeWorker(j *Job) {
-	q.ready <- j
+// wakeWorker tells the light workers a run came back from GitHub, so one takes it.
+func (q *Queue) wakeWorker(*Job) {
+	q.signal()
 }
