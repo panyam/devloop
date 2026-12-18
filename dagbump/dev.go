@@ -761,6 +761,22 @@ func addExcludes(dir string, lines ...string) error {
 	return os.WriteFile(path, []byte(text), 0o644)
 }
 
+// pushableBranch returns the branch dev push may push for the clone at dir,
+// or "" and why not. It pushes a branch other than the default, such as the
+// dev/<repo>-<branch> branch of a worktree dev on made. It leaves the
+// default branch to the user, since a push there skips the repo's review,
+// and a detached HEAD has no branch to push.
+func pushableBranch(dir string) (string, string) {
+	branch, _ := git(dir, "branch", "--show-current")
+	switch def := defaultBranch(dir); branch {
+	case "":
+		return "", "its HEAD is detached, so there is no branch to push"
+	case def:
+		return "", "it is on " + def + ", and dev push leaves pushes to " + def + " to you"
+	}
+	return branch, ""
+}
+
 // DevLinkHealth reports a linked clone's HEAD, whether it has uncommitted
 // changes to tracked files, and whether a remote branch contains HEAD. A
 // pin needs a clean clone whose HEAD is pushed.
@@ -851,6 +867,7 @@ func (g *Graph) devPin(p *Project, s *DevState, r *Runner, opts DevPinOptions) (
 	}
 	var problems []string
 	heads := map[string]string{}
+	toPush := map[*DevLink]string{} // clone -> the branch dev push pushes
 	for _, l := range links {
 		head, dirty, pushed, err := DevLinkHealth(l.Dir)
 		switch {
@@ -859,7 +876,13 @@ func (g *Graph) devPin(p *Project, s *DevState, r *Runner, opts DevPinOptions) (
 		case dirty:
 			problems = append(problems, fmt.Sprintf("%s (%s) has uncommitted changes", l.Project, CompactPath(l.Dir)))
 		case !pushed:
-			problems = append(problems, fmt.Sprintf("%s (%s): push HEAD %s first", l.Project, CompactPath(l.Dir), head[:12]))
+			branch, why := pushableBranch(l.Dir)
+			if branch == "" {
+				problems = append(problems, fmt.Sprintf("%s (%s): push HEAD %s first; %s", l.Project, CompactPath(l.Dir), head[:12], why))
+				continue
+			}
+			toPush[l] = branch
+			heads[l.Project] = head
 		default:
 			heads[l.Project] = head
 		}
@@ -875,6 +898,13 @@ func (g *Graph) devPin(p *Project, s *DevState, r *Runner, opts DevPinOptions) (
 	}
 	if len(problems) > 0 {
 		return "", &pinProblems{p.Name, problems}
+	}
+	for _, l := range links {
+		if branch := toPush[l]; branch != "" {
+			if err := r.Step(l.Dir, "git push -u origin "+branch); err != nil {
+				return "", err
+			}
+		}
 	}
 	r.Env = g.goEnv()
 	vers := map[string]string{}    // Go module -> the dev prerelease to pin

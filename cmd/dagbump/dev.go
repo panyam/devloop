@@ -282,7 +282,7 @@ func devPushCmd() *cobra.Command {
 	var opts dagbump.DevPinOptions
 	c := &cobra.Command{
 		Use:   "push [project]",
-		Short: "Pin Go requires to the linked clones' pushed HEADs, commit, and push",
+		Short: "Push moved clones' branches, pin the repo's requires to them, commit, and push",
 		Long: `It pins the clones whose HEAD moved since dev on, which are the ones changed
 for this work. --only names the clones to pin, and --all pins every link.
 
@@ -304,8 +304,13 @@ under the dev dist-tag, from dagbump or from the repo's workflow. The repo
 then pins the exact version, and its Go requires on that unit pin to the
 same tag. dev push waits up to --wait for npm to serve it.
 
-It refuses when the repo has uncommitted changes, and when a linked clone has
-uncommitted changes or an unpushed HEAD.`,
+First it pushes each picked clone whose HEAD is on no remote branch, when the
+clone is on a branch other than its default, such as the dev/<repo>-<branch>
+branch of a worktree dev on made. It refuses when the repo has uncommitted
+changes, and when a picked clone has uncommitted changes, or an unpushed HEAD
+on its default branch or detached.
+
+dagbump push is the same command.`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			g, name, err := devGraph(optArg(args))
