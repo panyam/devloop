@@ -412,8 +412,9 @@ func (d *DevPlan) peerCheck(pkg, from, target string) ([]PeerDup, []string) {
 	return dups, out
 }
 
-// resolve is resolveNode with the planned links made: a node_modules entry
-// the plan links resolves to its target.
+// resolve is the real folder of package name as Node finds it from dir, the
+// nearest node_modules/name in dir or a parent, with the planned links made:
+// an entry the plan links resolves to its target. It is "" when there is none.
 func (d *DevPlan) resolve(dir, name string) string {
 	planned := map[string]string{}
 	for _, l := range d.Npm {
@@ -450,24 +451,6 @@ func realPath(p string) string {
 		return p
 	}
 	return filepath.Join(parent, filepath.Base(p))
-}
-
-// resolveNode is the real folder of package name as Node finds it from dir:
-// the nearest node_modules/name in dir or a parent. It is "" when there is none.
-func resolveNode(dir, name string) string {
-	if real, err := filepath.EvalSymlinks(dir); err == nil {
-		dir = real
-	}
-	for {
-		if real, err := filepath.EvalSymlinks(filepath.Join(dir, "node_modules", filepath.FromSlash(name))); err == nil {
-			return real
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			return ""
-		}
-		dir = parent
-	}
 }
 
 // DevState is what dev on records in the repo's git folder, so dev off can
