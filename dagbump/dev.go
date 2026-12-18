@@ -227,11 +227,11 @@ func (d *DevPlan) npmLinks() {
 			if !ok || localNpmSpec(n.Deps[name].Spec) {
 				continue
 			}
-			entry := ""
+			entry, from := "", ""
 			for dir := filepath.Join(p.Dir, n.Dir); ; dir = filepath.Dir(dir) {
 				cand := filepath.Join(dir, "node_modules", filepath.FromSlash(name))
 				if _, err := os.Lstat(cand); err == nil {
-					entry = cand
+					entry, from = cand, dir
 					break
 				}
 				if dir == p.Dir || !strings.HasPrefix(dir, p.Dir) {
@@ -247,9 +247,61 @@ func (d *DevPlan) npmLinks() {
 			}
 			done[entry] = true
 			d.Npm = append(d.Npm, &NpmLink{Package: name, Path: entry, Target: to})
+			d.Warnings = append(d.Warnings, peerWarnings(name, from, to)...)
 		}
 	}
 	sort.Slice(d.Npm, func(i, j int) bool { return d.Npm[i].Path < d.Npm[j].Path })
+}
+
+// peerWarnings checks each peer dependency of the linked package. Node
+// resolves a linked package's imports from the clone's real folder, so a peer
+// such as solid-js can load once from the repo and once from the clone, and
+// two copies break its shared state. It also warns when the clone can't
+// resolve a peer the repo has.
+func peerWarnings(pkg, from, target string) []string {
+	data, err := os.ReadFile(filepath.Join(target, "package.json"))
+	if err != nil {
+		return nil
+	}
+	var pj struct {
+		Peers map[string]string `json:"peerDependencies"`
+	}
+	if json.Unmarshal(data, &pj) != nil {
+		return nil
+	}
+	var out []string
+	for _, peer := range sortedKeys(pj.Peers) {
+		mine := resolveNode(from, peer)
+		if mine == "" {
+			continue
+		}
+		theirs := resolveNode(target, peer)
+		switch {
+		case theirs == "":
+			out = append(out, fmt.Sprintf("%s: the clone at %s can't find its peer %s; install in the clone", pkg, CompactPath(target), peer))
+		case theirs != mine:
+			out = append(out, fmt.Sprintf("%s: the repo and the clone load two copies of %s (%s and %s); have the bundler dedupe it, such as Vite's resolve.dedupe", pkg, peer, CompactPath(mine), CompactPath(theirs)))
+		}
+	}
+	return out
+}
+
+// resolveNode is the real folder of package name as Node finds it from dir:
+// the nearest node_modules/name in dir or a parent. It is "" when there is none.
+func resolveNode(dir, name string) string {
+	if real, err := filepath.EvalSymlinks(dir); err == nil {
+		dir = real
+	}
+	for {
+		if real, err := filepath.EvalSymlinks(filepath.Join(dir, "node_modules", filepath.FromSlash(name))); err == nil {
+			return real
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return ""
+		}
+		dir = parent
+	}
 }
 
 // DevState is what dev on records in the repo's git folder, so dev off can

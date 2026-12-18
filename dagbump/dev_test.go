@@ -350,3 +350,29 @@ func TestDevPinPinsAMovedCloneBeforeItsUsers(t *testing.T) {
 		at += i + len(want)
 	}
 }
+
+func TestDevOnWarnsAboutASecondCopyOfAPeer(t *testing.T) {
+	g := npmAppFixture(t, map[string]string{
+		"package.json": `{"name": "web", "private": true, "dependencies": {"@acme/kit": "^1.0.0"}}` + "\n",
+	})
+	web, kit := g.Project("web").Dir, g.Project("kit").Dir
+	must(t, os.WriteFile(filepath.Join(kit, "package.json"), []byte(`{"name": "@acme/kit", "version": "1.0.0", "peerDependencies": {"solid-js": "^1", "react": "^19"}}`+"\n"), 0o644))
+	for _, d := range []string{"node_modules/@acme/kit", "node_modules/solid-js", "node_modules/react"} {
+		must(t, os.MkdirAll(filepath.Join(web, d), 0o755))
+	}
+	plan, err := g.DevLinks("web", nil)
+	must(t, err)
+	got := strings.Join(plan.Warnings, "\n")
+	if !strings.Contains(got, "can't find its peer react") || !strings.Contains(got, "can't find its peer solid-js") {
+		t.Fatalf("the clone has no node_modules, yet warnings = %q", got)
+	}
+
+	must(t, os.MkdirAll(filepath.Join(kit, "node_modules", "solid-js"), 0o755))
+	must(t, os.Symlink(filepath.Join(web, "node_modules", "react"), filepath.Join(kit, "node_modules", "react")))
+	plan, err = g.DevLinks("web", nil)
+	must(t, err)
+	got = strings.Join(plan.Warnings, "\n")
+	if !strings.Contains(got, "two copies of solid-js") || strings.Contains(got, "react") {
+		t.Fatalf("warnings = %q, want only solid-js loading twice", got)
+	}
+}
