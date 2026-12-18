@@ -716,6 +716,12 @@ type ReleaseOptions struct {
 	// direct npm publish waits too, with its login check. dagbump publish
 	// does both later.
 	NoForgeRelease bool
+	// Dev cuts a -dev prerelease for dagbump dev push. The release commit
+	// goes on a detached HEAD, and only its tags are pushed, so the branch
+	// never carries a dev version. It writes no notes, publishes npm under
+	// the dev dist-tag, runs no post_release hooks, and allows lagging and
+	// unreleased requires, since the clone is mid-work.
+	Dev bool
 
 	// generatedNotes marks notes dagbump wrote from git: they go on the
 	// tag but not into the changelog.
@@ -739,7 +745,7 @@ func (g *Graph) Release(u *Unit, r *Runner, opts ReleaseOptions) (*ReleasePlan, 
 	if u.Kind() != "lib" {
 		return nil, fmt.Errorf("%s is an app (no release tags); use update --push, or set kind: lib", u.Name)
 	}
-	if lag := g.LaggingDeps(u, true); len(lag) > 0 && !opts.AllowLagging {
+	if lag := g.LaggingDeps(u, true); len(lag) > 0 && !opts.AllowLagging && !opts.Dev {
 		var s []string
 		for _, e := range lag {
 			s = append(s, fmt.Sprintf("%s: %s %s < %s", depFile(e), e.Module, e.Required, e.Latest))
@@ -747,8 +753,12 @@ func (g *Graph) Release(u *Unit, r *Runner, opts ReleaseOptions) (*ReleasePlan, 
 		return nil, fmt.Errorf("%s lags its dependencies (%s); run `dagbump update %s` first", u.Name, strings.Join(s, "; "), u.Name)
 	}
 	for _, e := range g.Deps[u] {
-		if e.Pseudo {
-			return nil, fmt.Errorf("%s: %s requires %s %s, an untagged commit; release %s first (dagbump plan %s includes it)", u.Name, depFile(e), e.Module, e.Required, e.To.Name, u.Name)
+		if e.PinsUnreleased && !opts.Dev {
+			what := "an untagged commit"
+			if IsDevVersion(e.Required) {
+				what = "a dev prerelease"
+			}
+			return nil, fmt.Errorf("%s: %s requires %s %s, %s; release %s first (dagbump plan %s includes it)", u.Name, depFile(e), e.Module, e.Required, what, e.To.Name, u.Name)
 		}
 	}
 	if opts.NextPatch {
@@ -789,6 +799,9 @@ func (g *Graph) Release(u *Unit, r *Runner, opts ReleaseOptions) (*ReleasePlan, 
 	}
 	r.Env = append(r.Env, "V="+v, "NOTES="+notes)
 	if !p.HasConfig && len(p.Units) == 1 && (hasMakeTarget(p.Dir, "tag") || hasMakeTarget(p.Dir, "bump-root") || hasMakeTarget(p.Dir, "bump-siblings")) {
+		if opts.Dev {
+			return nil, fmt.Errorf("a dev release needs dagbump to run %s's release steps; add a %s (dagbump init %s --write)", p.Name, RepoConfigFile, p.Name)
+		}
 		if prOptionsFor(p, opts.PR) != nil {
 			return nil, fmt.Errorf("PR mode needs dagbump to run %s's release steps; add a %s (dagbump init %s --write)", p.Name, RepoConfigFile, p.Name)
 		}
@@ -980,6 +993,23 @@ func (g *Graph) releaseNative(u *Unit, r *Runner, rp *ReleasePlan, notes string,
 		}
 	}
 
+	if opts.Dev && !r.DryRun {
+		branch, err := git(p.Dir, "symbolic-ref", "-q", "--short", "HEAD")
+		if err != nil {
+			return fmt.Errorf("%s: a dev release starts from a branch; HEAD is detached", p.Name)
+		}
+		if _, err := git(p.Dir, "checkout", "-q", "--detach"); err != nil {
+			return err
+		}
+		// The clone was clean, so a forced checkout drops only this
+		// release's edits, even after a failed step.
+		defer func() {
+			if _, err := git(p.Dir, "checkout", "-q", "-f", branch); err != nil {
+				fmt.Fprintf(r.Out, "  # warning: %s stays detached: %v\n", CompactPath(p.Dir), err)
+			}
+		}()
+	}
+
 	// 1. version files and package versions
 	files := c.VersionFiles
 	if len(files) == 0 {
@@ -1109,8 +1139,10 @@ func (g *Graph) releaseNative(u *Unit, r *Runner, rp *ReleasePlan, notes string,
 	}
 
 	// 3. notes into the repo, hooks, then the release commit
-	if err := writeNotes(u, r, v, opts.changelogNotes(notes)); err != nil {
-		return err
+	if !opts.Dev {
+		if err := writeNotes(u, r, v, opts.changelogNotes(notes)); err != nil {
+			return err
+		}
 	}
 	for _, h := range c.Hooks.PreTag {
 		if err := r.Step(p.Dir, h); err != nil {
@@ -1191,7 +1223,11 @@ func (g *Graph) releaseNative(u *Unit, r *Runner, rp *ReleasePlan, notes string,
 
 	// 7. push: branch, the first tag alone (GitHub raises no push event for
 	// a push carrying many tags), then the rest together.
-	if pr := prOptionsFor(p, opts.PR); pr != nil {
+	if opts.Dev {
+		if err := pushTagsOnly(p, r, rp.Tags); err != nil {
+			return err
+		}
+	} else if pr := prOptionsFor(p, opts.PR); pr != nil {
 		body := "Opened by `dagbump release`.\n"
 		if notes != "" {
 			if data, err := os.ReadFile(notes); err == nil {
@@ -1231,7 +1267,15 @@ func (g *Graph) publishSteps(u *Unit, r *Runner, rp *ReleasePlan, notes string, 
 				r.Note("%s@%s is already on npm", n.Name, strings.TrimPrefix(v, "v"))
 				continue
 			}
-			if err := r.Step(filepath.Join(p.Dir, n.Dir), npmPublishCmd(n.Manager, c.Publish.NpmProvenance)+g.otpFlag(opts)); err != nil {
+			cmd := npmPublishCmd(n.Manager, c.Publish.NpmProvenance) + g.otpFlag(opts)
+			if opts.Dev {
+				// pnpm publish refuses a detached HEAD without --no-git-checks.
+				cmd += " --tag dev"
+				if n.Manager == "pnpm" {
+					cmd += " --no-git-checks"
+				}
+			}
+			if err := r.Step(filepath.Join(p.Dir, n.Dir), cmd); err != nil {
 				return err
 			}
 		}
@@ -1252,7 +1296,7 @@ func (g *Graph) publishSteps(u *Unit, r *Runner, rp *ReleasePlan, notes string, 
 			return err
 		}
 	}
-	if waitErr != nil {
+	if waitErr != nil || opts.Dev {
 		return waitErr
 	}
 	for _, h := range c.Hooks.PostRelease {

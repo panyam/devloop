@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/panyam/devloop/dagbump"
 	"github.com/spf13/cobra"
@@ -29,7 +30,7 @@ tracked file changes.
 With no project, dev works on the repo holding the current folder, even when
 that is a worktree other than the manifest's clone.`,
 	}
-	c.AddCommand(devOnCmd(), devOffCmd(), devPushCmd(), devStatusCmd(), devWatchCmd())
+	c.AddCommand(devOnCmd(), devOffCmd(), devPushCmd(), devCheckCmd(), devStatusCmd(), devWatchCmd())
 	return c
 }
 
@@ -78,7 +79,11 @@ func devOnCmd() *cobra.Command {
 		Short: "Link a repo to local clones of every manifest project below it",
 		Long: `Run again to refresh the links, for example after pnpm install replaced the
 node_modules entries. --to name=folder links one project to another clone,
-such as a feature worktree.`,
+such as a feature worktree.
+
+It also makes the clone's pre-push hook run dagbump dev check, so a plain git
+push in dev mode stops until dev push has pinned the moved clones. With no
+hook it installs one: local-ci's, when the repo has scripts/local-ci.`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			g, name, err := devGraph(optArg(args))
@@ -98,9 +103,17 @@ such as a feature worktree.`,
 				return err
 			}
 			fmt.Printf("dev on %s\n", name)
-			s, err := plan.Apply(&dagbump.Runner{DryRun: dryRun, Out: os.Stdout})
+			r := &dagbump.Runner{DryRun: dryRun, Out: os.Stdout}
+			s, err := plan.Apply(r)
 			if err != nil {
 				return err
+			}
+			note, err := dagbump.InstallDevGuard(plan.Project.Dir, r)
+			if err != nil {
+				return fmt.Errorf("the links are on, but git push won't check them: %w", err)
+			}
+			if note != "" {
+				fmt.Printf("  # %s\n", note)
 			}
 			for _, w := range plan.Warnings {
 				fmt.Printf("  ! %s\n", w)
@@ -220,9 +233,16 @@ When one picked clone requires another, dev push pins the requiring clone
 first, in its own repo, with its own "Pin dev deps" commit and a push. Its
 users then pin to that new HEAD.
 
-It refuses when the repo has uncommitted changes, when a linked clone has
-uncommitted changes or an unpushed HEAD, and when a linked npm package has
-commits since its last release. npm links pin only to releases.`,
+A linked npm package with commits since its last release gets a dev
+prerelease, such as v1.4.1-dev.2: the next patch, and one past the highest
+dev number on origin. The release commit goes on a detached HEAD, and only
+its tag is pushed, so the clone's branch stays as it was. npm publishes it
+under the dev dist-tag, from dagbump or from the repo's workflow. The repo
+then pins the exact version, and its Go requires on that unit pin to the
+same tag. dev push waits up to --wait for npm to serve it.
+
+It refuses when the repo has uncommitted changes, and when a linked clone has
+uncommitted changes or an unpushed HEAD.`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			g, name, err := devGraph(optArg(args))
@@ -248,6 +268,39 @@ commits since its last release. npm links pin only to releases.`,
 func pinFlags(c *cobra.Command, opts *dagbump.DevPinOptions) {
 	c.Flags().StringSliceVar(&opts.Only, "only", nil, "pin only these linked projects, moved or not")
 	c.Flags().BoolVar(&opts.All, "all", false, "pin every linked project")
+	c.Flags().DurationVar(&opts.Wait, "wait", 15*time.Minute, "how long to wait for npm to serve a dev prerelease")
+}
+
+func devCheckCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "check [project]",
+		Short: "Refuse a push that would leave CI building something other than the dev links",
+		Long: `The pre-push hook runs it, and dev on installs that hook. It passes at once
+when the repo is not in dev mode. In dev mode it fails when dev push would
+still pin a clone, or when a linked clone has uncommitted changes or an
+unpushed HEAD. The message lists the clones and ends with the fix: dagbump
+dev push. git push --no-verify skips the hook.`,
+		Args:          cobra.MaximumNArgs(1),
+		SilenceUsage:  true,
+		SilenceErrors: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if len(args) == 0 {
+				cwd, _ := os.Getwd()
+				if s, err := dagbump.ReadDevState(cwd); err == nil && s == nil {
+					return nil
+				}
+			}
+			g, name, err := devGraph(optArg(args))
+			if err == nil {
+				err = g.DevCheck(g.Project(name))
+			}
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "dagbump dev check: %v\n", err)
+				os.Exit(1)
+			}
+			return nil
+		},
+	}
 }
 
 func devStatusCmd() *cobra.Command {

@@ -73,5 +73,8 @@ config change.
   with `forgeStep` or `forgeRun`, so a host's `token_cmd` and `GLAB_NO_PROMPT` reach it (issues
   42, 43).
 - Dev mode (`dev.go`) writes only untracked files and `<git-dir>/dagbump-dev.json`, so a new dev
-  step must change no tracked file except through `DevPin`'s commit. A pseudo-version require
-  sets `Edge.Pseudo`, which `Plan` seeds and `Release` refuses (issue 128).
+  step must change no tracked file except through `DevPin`'s commit. A pseudo-version or `-dev`
+  require sets `Edge.PinsUnreleased`, which `Plan` seeds and `Release` refuses (issue 128).
+- `DevCheck` is `devPin` in dry-run, so a new dev push step shows up in the pre-push guard's
+  message. A dev release (`ReleaseOptions.Dev`) runs on a detached HEAD and pushes only tags.
+  `tagPins` resolves a dev tag to the commit it was cut from (issue 131).

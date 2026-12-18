@@ -622,6 +622,7 @@ dagbump dev on --to goapplib=../gal-x   # link goapplib to a feature worktree in
 dagbump dev status                      # each link: HEAD, moved, uncommitted, pushed
 dagbump dev watch                       # run each linked npm package's watch script
 dagbump dev push                        # pin moved clones' pushed HEADs, commit, push
+dagbump dev check                       # what the pre-push hook runs; fails until dev push
 dagbump dev off --release               # unlink and write a plan up to agni
 dagbump dev off                         # unlink
 ```
@@ -651,15 +652,39 @@ each clone whose HEAD moved since `dev on` to that HEAD with `go get`, tidies, c
 `Pin dev deps`, and pushes. A HEAD at a tag pins to the tag, and an untagged HEAD pins to a
 pseudo-version. `--only goapplib` pins only the clones it lists, and `--all` pins every link. It refuses
 when the repo or a picked clone has uncommitted changes, or when a picked clone's HEAD is on no
-remote branch. npm links pin only to releases, so it refuses a picked npm package with commits
-since its last release. `dev off --pin` pins without pushing, then unlinks.
+remote branch. `dev off --pin` pins without pushing, then unlinks.
+
+A picked npm package with commits since its last release gets a dev prerelease. Say goapplib
+is at v0.8.36 and origin already has v0.8.37-dev.1. `dev push` cuts v0.8.37-dev.2:
+
+- It checks out goapplib's HEAD detached, sets the version files, runs the `pre_tag` hooks,
+  commits `release: v0.8.37-dev.2`, tags it, and pushes only the tag. goapplib's branch doesn't
+  move, and `RELEASE_NOTES.md` gets no entry.
+- npm gets the version under the `dev` dist-tag, and `latest` still points at v0.8.36. With
+  `publish: {npm: direct}` dagbump runs the publish. With `ci`, the GitHub prerelease starts the
+  repo's workflow. That workflow needs `--tag dev` for a prerelease. `dev push` waits up to
+  `--wait` for npm to serve the version.
+- agni pins `0.8.37-dev.2` exactly, and its Go requires on goapplib's unit pin to the tag. The
+  install replaces the `node_modules` links, so `dev push` links them again.
+
+A dev tag pins the commit it was cut from. Once goapplib moves past it, the next `dev push`
+cuts v0.8.37-dev.3.
+
+`dev on` also makes the clone's pre-push hook run `dagbump dev check`. Say you commit in
+goapplib and run a plain `git push` in agni. The check fails, lists goapplib and the steps `dev
+push` would take, and the push stops. It fails too when a linked clone has uncommitted changes,
+since CI can't build those. Outside dev mode the hook runs nothing. With no hook, `dev on` runs
+`scripts/local-ci install-hook` when the repo has it, and otherwise writes a hook of its own.
+It adds the guard block after the shebang of a shell hook that lacks it, and refuses a tracked
+hook. local-ci's shim has the same block (panyam/ci-actions). `git push --no-verify` skips
+the hook.
 
 When one picked clone requires another, `dev push` pins the requiring clone first. Say
 goapplib's change needs an unreleased servicekit change. `dev push` commits `Pin dev deps` in
 goapplib, pinning servicekit, and pushes goapplib. Then agni pins goapplib's new HEAD.
 
-`release` refuses a unit that requires a pseudo-version of a manifest module, and `plan` adds
-that module's unit as a release ahead of it. Once it releases, the require lags the tag and
+`release` refuses a unit that requires a pseudo-version or a `-dev` prerelease of a manifest
+module, and `plan` adds that module's unit as a release ahead of it. Once it releases, the require lags the tag and
 `apply` updates it. `dev off --release` writes `dagbump.plan` seeded with the repo and each
 moved clone that has unreleased commits, kept to the repo and what it depends on (`plan --to`).
 Fill in bump and notes, then run `apply`. `apply` works in the clones the plan was written

@@ -1,0 +1,75 @@
+package dagbump
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"golang.org/x/mod/module"
+)
+
+func TestDevCheckPassesOutsideDevMode(t *testing.T) {
+	g, _ := devPinFixture(t, false, true)
+	app := g.Project("app")
+	_, err := DevOff(app.Dir, &Runner{Out: os.Stderr})
+	must(t, err)
+	if err := g.DevCheck(app); err != nil {
+		t.Fatalf("app is not in dev mode, yet DevCheck = %v", err)
+	}
+}
+
+func TestDevCheckRefusesAMovedCloneUntilItIsPinned(t *testing.T) {
+	g, mid := devPinFixture(t, false, true)
+	sh(t, mid, "git push -q origin main")
+	head, _ := git(mid, "rev-parse", "HEAD")
+	err := g.DevCheck(g.Project("app"))
+	if err == nil {
+		t.Fatal("mid moved since dev on and app still requires v0.2.0, yet DevCheck passed")
+	}
+	for _, want := range []string{"go get example.com/mid@" + head, "dagbump dev push"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("err lacks %q:\n%v", want, err)
+		}
+	}
+
+	app := g.Project("app").Dir
+	pseudo := module.PseudoVersion("v0", "v0.2.0", time.Now(), head[:12])
+	must(t, os.WriteFile(filepath.Join(app, "go.mod"), []byte(gomod("example.com/app", "example.com/mid "+pseudo)), 0o644))
+	sh(t, app, "git commit -qam 'Pin dev deps'")
+	g, err = BuildGraph(g.Manifest)
+	must(t, err)
+	if err := g.DevCheck(g.Project("app")); err != nil {
+		t.Fatalf("app pins mid's HEAD, yet DevCheck = %v", err)
+	}
+}
+
+func TestDevCheckRefusesAnUnpushedClone(t *testing.T) {
+	g, _ := devPinFixture(t, false, true)
+	err := g.DevCheck(g.Project("app"))
+	if err == nil || !strings.Contains(err.Error(), "push HEAD") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestDevCheckRefusesAnUncommittedChangeInAnUnmovedClone(t *testing.T) {
+	g, _ := devPinFixture(t, false, false)
+	base := g.Project("base").Dir
+	must(t, os.WriteFile(filepath.Join(base, "go.mod"), []byte(gomod("example.com/base")+"// wip\n"), 0o644))
+	err := g.DevCheck(g.Project("app"))
+	if err == nil || !strings.Contains(err.Error(), "base") || !strings.Contains(err.Error(), "uncommitted") {
+		t.Fatalf("base has an uncommitted change app built against, yet err = %v", err)
+	}
+}
+
+func TestDevCheckIgnoresUncommittedChangesInTheRepo(t *testing.T) {
+	g, _ := devPinFixture(t, false, false)
+	app := g.Project("app").Dir
+	must(t, os.WriteFile(filepath.Join(app, "go.mod"), []byte(gomod("example.com/app", "example.com/mid v0.2.0")+"// wip\n"), 0o644))
+	g, err := BuildGraph(g.Manifest)
+	must(t, err)
+	if err := g.DevCheck(g.Project("app")); err != nil {
+		t.Fatalf("a push sends only commits, yet DevCheck = %v", err)
+	}
+}
