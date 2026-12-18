@@ -3,7 +3,9 @@
 // It serves a dashboard at http://127.0.0.1:7317.
 //
 //	go install github.com/panyam/devloop/cmd/devci@latest
-//	devci install   copies itself to ~/.cache/local-ci/serve/bin and starts at login (macOS)
+//	devci install [-workers N]  copies itself to ~/.cache/local-ci/serve/bin and starts at login
+//	                (macOS). -workers sets how many runs go at once; without it the installed
+//	                value stays, or the default of 3
 //	devci status    says whether it answers, and what it's running
 //	devci stop      stops it and removes the login item
 //	devci add [owner/name]     clones a repo for the daemon; with no name, the current folder's
@@ -39,7 +41,7 @@ import (
 	"github.com/panyam/devloop/devci/tree"
 )
 
-const usage = "usage: devci install|status|stop|add [owner/name]|remove owner/name|repos|serve [flags]"
+const usage = "usage: devci install [-workers N]|status|stop|add [owner/name]|remove owner/name|repos|serve [flags]"
 
 func main() {
 	if len(os.Args) < 2 {
@@ -57,7 +59,7 @@ func main() {
 	case "serve":
 		serve(cache, root, os.Args[2:])
 	case "install":
-		err = install(cache, root, url)
+		err = install(cache, root, url, os.Args[2:])
 	case "status":
 		err = status(url)
 	case "stop":
@@ -106,18 +108,31 @@ func agent(cache, root, url string) *devci.Agent {
 	exe, _ := os.Executable()
 	return &devci.Agent{
 		Exe: exe, Bin: filepath.Join(root, "bin", "devci"), Root: root, RunnerRoot: filepath.Join(cache, "ci-actions"),
-		Agents: agents, Path: os.Getenv("PATH"), Manifest: dagbump.DefaultManifestPath(), Domain: fmt.Sprintf("gui/%d", os.Getuid()), URL: url, Out: os.Stdout,
+		Agents: agents, Path: devci.CleanPath(os.Getenv("PATH")), Manifest: dagbump.DefaultManifestPath(), Domain: fmt.Sprintf("gui/%d", os.Getuid()), URL: url, Out: os.Stdout,
 		Launchctl: func(args ...string) error { return exec.Command("launchctl", args...).Run() },
 	}
 }
 
-func install(cache, root, url string) error {
+func install(cache, root, url string, args []string) error {
+	fs := flag.NewFlagSet("devci install", flag.ContinueOnError)
+	workers := fs.Int("workers", 0, "runs at once; 0 keeps the installed value, or the default of 3")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+	if fs.NArg() > 0 {
+		return errors.New(usage)
+	}
 	if runtime.GOOS != "darwin" {
 		exe, _ := os.Executable()
 		fmt.Printf("devci: start it with `%s serve`, from a systemd user unit or a login script. Only macOS gets a login item.\n", exe)
 		return nil
 	}
-	return agent(cache, root, url).Install()
+	a := agent(cache, root, url)
+	a.Workers = *workers
+	return a.Install()
 }
 
 // add asks the daemon to clone a repo. With no name it sends the current folder, whose origin
