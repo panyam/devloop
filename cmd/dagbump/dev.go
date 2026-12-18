@@ -78,7 +78,11 @@ func devOnCmd() *cobra.Command {
 		Short: "Link a repo to local clones of every manifest project below it",
 		Long: `Run again to refresh the links, for example after pnpm install replaced the
 node_modules entries. --to name=folder links one project to another clone,
-such as a feature worktree.`,
+such as a feature worktree.
+
+It also makes the clone's pre-push hook run dagbump dev check, so a plain git
+push in dev mode stops until dev push has pinned the moved clones. With no
+hook it installs one: local-ci's, when the repo has scripts/local-ci.`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			g, name, err := devGraph(optArg(args))
@@ -98,9 +102,17 @@ such as a feature worktree.`,
 				return err
 			}
 			fmt.Printf("dev on %s\n", name)
-			s, err := plan.Apply(&dagbump.Runner{DryRun: dryRun, Out: os.Stdout})
+			r := &dagbump.Runner{DryRun: dryRun, Out: os.Stdout}
+			s, err := plan.Apply(r)
 			if err != nil {
 				return err
+			}
+			note, err := dagbump.InstallDevGuard(plan.Project.Dir, r)
+			if err != nil {
+				return fmt.Errorf("the links are on, but git push won't check them: %w", err)
+			}
+			if note != "" {
+				fmt.Printf("  # %s\n", note)
 			}
 			for _, w := range plan.Warnings {
 				fmt.Printf("  ! %s\n", w)
