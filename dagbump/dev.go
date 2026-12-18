@@ -541,25 +541,9 @@ func (g *Graph) DevPin(p *Project, r *Runner, opts DevPinOptions) (string, error
 	}
 	r.Env, r.Base = g.goEnv(), p.Dir
 
-	only := map[string]bool{}
-	for _, n := range opts.Only {
-		only[n] = true
-	}
-	picked := map[string]bool{}
-	for _, l := range s.Links {
-		switch {
-		case len(only) > 0:
-			picked[l.Project] = only[l.Project]
-			delete(only, l.Project)
-		case opts.All:
-			picked[l.Project] = true
-		default:
-			head, _ := git(l.Dir, "rev-parse", "HEAD")
-			picked[l.Project] = head != l.Head
-		}
-	}
-	if len(only) > 0 {
-		return "", fmt.Errorf("--only %s: not linked from %s", strings.Join(sortedKeys(only), ","), p.Name)
+	picked, err := s.Picked(opts)
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", p.Name, err)
 	}
 	byModule := map[string]*DevLink{}
 	for _, l := range s.Links {
@@ -646,6 +630,62 @@ func (g *Graph) DevPin(p *Project, r *Runner, opts DevPinOptions) (string, error
 		return "", err
 	}
 	return subject, nil
+}
+
+// Picked says, for each linked project, whether opts picks it: the named
+// ones with Only, all with All, and otherwise those whose HEAD moved since
+// dev on.
+func (s *DevState) Picked(opts DevPinOptions) (map[string]bool, error) {
+	only := map[string]bool{}
+	for _, n := range opts.Only {
+		only[n] = true
+	}
+	picked := map[string]bool{}
+	for _, l := range s.Links {
+		switch {
+		case len(opts.Only) > 0:
+			picked[l.Project] = only[l.Project]
+			delete(only, l.Project)
+		case opts.All:
+			picked[l.Project] = true
+		default:
+			head, _ := git(l.Dir, "rev-parse", "HEAD")
+			picked[l.Project] = head != l.Head
+		}
+	}
+	if len(only) > 0 {
+		return nil, fmt.Errorf("--only %s: not linked", strings.Join(sortedKeys(only), ","))
+	}
+	return picked, nil
+}
+
+// DevReleaseSeeds is what dev off --release plans from: the repo's units,
+// plus the units of each picked clone that have unreleased commits.
+func (g *Graph) DevReleaseSeeds(p *Project, opts DevPinOptions) ([]*Unit, error) {
+	s, err := ReadDevState(p.Dir)
+	if err != nil {
+		return nil, err
+	}
+	seeds := append([]*Unit{}, p.Units...)
+	if s == nil {
+		return seeds, nil
+	}
+	picked, err := s.Picked(opts)
+	if err != nil {
+		return nil, err
+	}
+	for _, l := range s.Links {
+		q := g.Project(l.Project)
+		if !picked[l.Project] || q == nil {
+			continue
+		}
+		for _, u := range q.Units {
+			if len(u.Unreleased) > 0 {
+				seeds = append(seeds, u)
+			}
+		}
+	}
+	return seeds, nil
 }
 
 // pinnedAt is the commit a require resolves to in the linked clone: the

@@ -301,3 +301,24 @@ func TestDevOnAgainKeepsTheHeadsItRecorded(t *testing.T) {
 		t.Fatalf("after a second dev on, mid no longer counts as moved: %v\n%s", err, out)
 	}
 }
+
+func TestDevReleaseSeedsTheMovedClones(t *testing.T) {
+	for _, moved := range []bool{false, true} {
+		g, _ := devPinFixture(t, false, moved)
+		g, err := BuildGraph(g.Manifest)
+		must(t, err)
+		seeds, err := g.DevReleaseSeeds(g.Project("app"), DevPinOptions{})
+		must(t, err)
+		var names []string
+		for _, u := range seeds {
+			names = append(names, u.Name)
+		}
+		want := "app"
+		if moved {
+			want = "app,mid"
+		}
+		if got := strings.Join(names, ","); got != want {
+			t.Errorf("moved=%v: seeds = %s, want %s", moved, got, want)
+		}
+	}
+}

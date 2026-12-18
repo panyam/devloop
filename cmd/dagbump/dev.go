@@ -30,13 +30,17 @@ that is a worktree other than the manifest's clone.`,
 // holding the current folder when name is empty. A worktree of a manifest
 // project stands in for the manifest's clone.
 func devGraph(name string) (*dagbump.Graph, string, error) {
-	if name != "" {
-		g, err := loadGraph()
-		return g, name, err
-	}
+	return devGraphWith(name, dagbump.BuildGraph)
+}
+
+func devGraphWith(name string, build func(*dagbump.Manifest) (*dagbump.Graph, error)) (*dagbump.Graph, string, error) {
 	m, err := loadManifest(true)
 	if err != nil {
 		return nil, "", err
+	}
+	if name != "" {
+		g, err := build(m)
+		return g, name, err
 	}
 	cwd, _ := os.Getwd()
 	spec, err := dagbump.NewSpec(cwd, "")
@@ -55,7 +59,7 @@ func devGraph(name string) (*dagbump.Graph, string, error) {
 	if found == nil {
 		return nil, "", fmt.Errorf("%s is not in the manifest; run dagbump add %s", spec.Path, spec.Path)
 	}
-	g, err := dagbump.BuildGraph(m)
+	g, err := build(m)
 	return g, found.Name, err
 }
 
@@ -110,22 +114,42 @@ such as a feature worktree.`,
 }
 
 func devOffCmd() *cobra.Command {
-	var dryRun, pin bool
+	var dryRun, pin, release bool
 	var pinOpts dagbump.DevPinOptions
 	c := &cobra.Command{
 		Use:   "off [project]",
 		Short: "Remove a repo's dev links",
 		Long: `--pin first pins Go requires to the linked clones' pushed HEADs and commits
-the pins, as dev push does without the push. --only and --all pick the clones
-as they do for dev push.`,
+the pins, as dev push does without the push.
+
+--release writes dagbump.plan after unlinking. Its seeds are the repo and the
+picked clones with unreleased commits, and it keeps only the units the repo
+depends on, as plan --to does. Fill in bump and notes, then run dagbump apply.
+apply works in the manifest's clones, so a worktree's commits need merging or
+pushing first.
+
+--only and --all pick the clones as they do for dev push.`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			g, name, err := devGraph(optArg(args))
+			if pin && release {
+				return fmt.Errorf("pick one of --pin and --release")
+			}
+			build := dagbump.BuildGraph
+			if release {
+				build = dagbump.BuildGraphFetched
+			}
+			g, name, err := devGraphWith(optArg(args), build)
 			if err != nil {
 				return err
 			}
 			p := g.Project(name)
 			r := &dagbump.Runner{DryRun: dryRun, Out: os.Stdout}
+			var seeds []*dagbump.Unit
+			if release {
+				if seeds, err = g.DevReleaseSeeds(p, pinOpts); err != nil {
+					return err
+				}
+			}
 			if pin {
 				fmt.Printf("pin %s\n", name)
 				if _, err := g.DevPin(p, r, pinOpts); err != nil {
@@ -140,10 +164,31 @@ as they do for dev push.`,
 			if s == nil {
 				fmt.Println("not in dev mode")
 			}
+			if !release {
+				return nil
+			}
+			plan, err := g.Plan(dagbump.PlanOptions{Seeds: seeds, Target: p.Units})
+			if err != nil {
+				return err
+			}
+			pf, err := g.NewPlanFile(plan, []string{name}, false)
+			if err != nil {
+				return err
+			}
+			path := dagbump.PlanPath("")
+			if dryRun {
+				fmt.Printf("would write %s: %d unit(s)\n", path, len(pf.Units))
+				return nil
+			}
+			if err := pf.Save(path); err != nil {
+				return err
+			}
+			fmt.Printf("wrote %s: %d unit(s), %d need bump and notes; fill them in, then run dagbump apply\n", path, len(pf.Units), pf.Unfilled())
 			return nil
 		},
 	}
 	c.Flags().BoolVar(&dryRun, "dry-run", false, "print the steps only")
+	c.Flags().BoolVar(&release, "release", false, "write a plan that releases the picked clones up to this repo")
 	c.Flags().BoolVar(&pin, "pin", false, "pin Go requires to the linked clones' HEADs first")
 	pinFlags(c, &pinOpts)
 	return c

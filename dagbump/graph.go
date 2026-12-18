@@ -455,6 +455,10 @@ type PlanOptions struct {
 	Hold map[string]bool
 	// Security seeds each named unit with findings it can fix (plan --vuln).
 	Security map[string][]Finding
+	// Target keeps only the targets and the units below them, so a plan
+	// from a dependency stops at the repo being released (plan --to). Other
+	// dependents of the seeds are left lagging.
+	Target []*Unit
 }
 
 // SeedsFor resolves a name to units: a unit name gives that unit, a project
@@ -529,6 +533,27 @@ func (g *Graph) Plan(opts PlanOptions) (*Plan, error) {
 		}
 	}
 
+	if len(opts.Target) > 0 {
+		below := map[*Unit]bool{}
+		queue := append([]*Unit{}, opts.Target...)
+		for len(queue) > 0 {
+			u := queue[0]
+			queue = queue[1:]
+			if below[u] {
+				continue
+			}
+			below[u] = true
+			for _, e := range g.Deps[u] {
+				queue = append(queue, e.To)
+			}
+		}
+		for u := range set {
+			if !below[u] {
+				delete(set, u)
+				delete(seed, u)
+			}
+		}
+	}
 	waves, err := g.Waves(set)
 	if err != nil {
 		return nil, err
