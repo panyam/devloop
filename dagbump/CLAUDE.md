@@ -78,3 +78,6 @@ config change.
 - `DevCheck` is `devPin` in dry-run, so a new dev push step shows up in the pre-push guard's
   message. A dev release (`ReleaseOptions.Dev`) runs on a detached HEAD and pushes only tags.
   `tagPins` resolves a dev tag to the commit it was cut from (issue 131).
+- `npmLinks` also links entries inside the clones (`cloneLinks`), and checks peers through the
+  planned links (`DevPlan.resolve`), so a new link kind must go in before the peer check (issue
+  133).
