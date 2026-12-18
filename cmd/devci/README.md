@@ -19,6 +19,12 @@ devci install
   `com.github.panyam.devci` with install's `PATH`, so runs find the same go, node, gh and make. It
   removes local-ci-serve's agent first, since both listen on 7317. It waits for launchd to drop the
   old agent, then checks `/health`. Elsewhere it prints how to run `devci serve`.
+- `devci install -workers 10` sets how many runs go at once, the `serve -workers` flag. Without it,
+  install keeps the value the installed agent has, or devci's default of 3. Install drops `PATH`
+  folders under `.claude/`, since a Claude Code session puts per-session folders there.
+- One repo holds at most half the workers, rounded up (`serve -per-repo N` changes it). Say three
+  chakra PRs push while devloop's run waits. With 3 workers, chakra gets 2, and devloop's run
+  takes the third. A worker takes the oldest queued run whose repo is under its cap.
 - `devci status` says whether the daemon answers, and lists unfinished runs.
 - `devci stop` unloads the agent and removes it. Pushes in local mode then run `make ci` inline.
 - `devci add [owner/name]` makes the daemon clone a repo before its first push. With no name it
