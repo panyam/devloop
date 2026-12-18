@@ -447,6 +447,17 @@ func applyUnit(m *Manifest, pu *PlanUnit, opts ApplyOptions, save func() error) 
 	if err := Preflight(p, false); err != nil {
 		return err
 	}
+	if rp := unpushedRelease(u, pu); rp != nil {
+		fmt.Fprintf(opts.Out, "  # %s %s is committed and tagged here but not on origin; pushing it, then resuming its release\n", u.Name, pu.Version)
+		if err := pushTags(p, r, rp.Tags); err != nil {
+			return err
+		}
+		if !opts.DryRun {
+			if err := fetchTags(p.Dir); err != nil {
+				return err
+			}
+		}
+	}
 	if resumable(u, pu) {
 		fmt.Fprintf(opts.Out, "  # %s %s is on origin; resuming its release\n", u.Name, pu.Version)
 		rp, err := g.Resume(u, r, ReleaseOptions{Version: pu.Version, ProxyWait: opts.ProxyWait, OTP: opts.OTP})
@@ -551,6 +562,44 @@ func resumable(u *Unit, pu *PlanUnit) bool {
 	}
 	out, err := git(u.Project.Dir, "ls-remote", "--tags", "origin", "refs/tags/"+rp.Tags[0])
 	return err == nil && out != ""
+}
+
+// unpushedRelease returns the release of a failed unit that stopped at its
+// push: the unit's version tag is here and not on origin, HEAD is the tagged
+// release commit or the commit restoring in-repo replaces after it, and the
+// tag sits on top of origin's default branch. A pre-push hook refusing the
+// push leaves this state. It returns nil otherwise.
+func unpushedRelease(u *Unit, pu *PlanUnit) *ReleasePlan {
+	if pu.Action != "release" || pu.Status != "failed" || pu.Version == "" {
+		return nil
+	}
+	rp, err := resumePlan(u, pu.Version)
+	if err != nil {
+		return nil
+	}
+	p, tag := u.Project, rp.Tags[0]
+	if out, err := git(p.Dir, "ls-remote", "--tags", "origin", "refs/tags/"+tag); err != nil || out != "" {
+		return nil
+	}
+	if _, err := git(p.Dir, "merge-base", "--is-ancestor", tag, "HEAD"); err != nil {
+		return nil
+	}
+	after, err := git(p.Dir, "log", "--format=%s", tag+"..HEAD")
+	if err != nil {
+		return nil
+	}
+	for _, subject := range strings.Split(after, "\n") {
+		if subject != "" && subject != "release: restore in-repo replaces after "+pu.Version {
+			return nil
+		}
+	}
+	if _, err := git(p.Dir, "fetch", "--quiet", "origin", p.DefaultBranch); err != nil {
+		return nil
+	}
+	if _, err := git(p.Dir, "merge-base", "--is-ancestor", "origin/"+p.DefaultBranch, tag); err != nil {
+		return nil
+	}
+	return rp
 }
 
 // checkPlanNpmLogin checks the npm login for every release in the plan
