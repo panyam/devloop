@@ -56,20 +56,49 @@ func devGraphWith(name string, build func(*dagbump.Manifest) (*dagbump.Graph, er
 	if err != nil {
 		return nil, "", fmt.Errorf("not in a git repo; name a project")
 	}
-	found := m.Find(dagbump.ExpandPath(spec.Path))
-	if found == nil && spec.Remote != "" {
-		for _, s := range m.Projects {
-			if s.Remote == spec.Remote {
-				found = s
-				s.Path = spec.Path
-			}
-		}
-	}
+	found, byRemote := cwdSpec(m, spec)
 	if found == nil {
 		return nil, "", fmt.Errorf("%s is not in the manifest; run dagbump add %s", spec.Path, spec.Path)
 	}
+	if byRemote {
+		found.Path = spec.Path
+	}
 	g, err := build(m)
 	return g, found.Name, err
+}
+
+// cwdSpec finds the manifest project of the repo spec describes: by path,
+// or by remote for another worktree of a manifest clone, when byRemote is set.
+func cwdSpec(m *dagbump.Manifest, spec *dagbump.ProjectSpec) (found *dagbump.ProjectSpec, byRemote bool) {
+	if found := m.Find(dagbump.ExpandPath(spec.Path)); found != nil {
+		return found, false
+	}
+	if spec.Remote != "" {
+		for _, s := range m.Projects {
+			if s.Remote == spec.Remote {
+				found = s
+			}
+		}
+	}
+	return found, found != nil
+}
+
+// cwdDevProject names the manifest project of the repo holding the current
+// folder when that repo is in dev mode, and "" otherwise.
+func cwdDevProject(m *dagbump.Manifest) string {
+	cwd, _ := os.Getwd()
+	spec, err := dagbump.NewSpec(cwd, "")
+	if err != nil {
+		return ""
+	}
+	found, _ := cwdSpec(m, spec)
+	if found == nil {
+		return ""
+	}
+	if s, err := dagbump.ReadDevState(dagbump.ExpandPath(spec.Path)); err != nil || s == nil {
+		return ""
+	}
+	return found.Name
 }
 
 func devOnCmd() *cobra.Command {
@@ -343,7 +372,7 @@ the hook.`,
 func devStatusCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "status [project]",
-		Short: "Show a repo's dev links and whether each clone is clean and pushed",
+		Short: "Show a repo's dev links, and the repos in dev mode that link it",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			g, name, err := devGraph(optArg(args))
@@ -355,17 +384,50 @@ func devStatusCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			deps := g.DevDependents(p)
+			if jsonOut {
+				return printJSON(struct {
+					State      *dagbump.DevState      `json:"state"`
+					Dependents []dagbump.DevDependent `json:"dependents"`
+				}{s, deps})
+			}
 			if s == nil {
 				fmt.Printf("%s: not in dev mode\n", name)
-				return nil
+			} else {
+				fmt.Printf("%s: dev mode, %s\n", name, dash(s.WorkFile))
+				if err := printDevLinks(s); err != nil {
+					return err
+				}
 			}
-			if jsonOut {
-				return printJSON(s)
-			}
-			fmt.Printf("%s: dev mode, %s\n", name, dash(s.WorkFile))
-			return printDevLinks(s)
+			return printDevDependents(name, deps)
 		},
 	}
+}
+
+// printDevDependents lists the repos in dev mode that link a folder of the
+// project, so a session about to work in one knows who else builds from it.
+func printDevDependents(name string, deps []dagbump.DevDependent) error {
+	if len(deps) == 0 {
+		fmt.Printf("\nno repo in dev mode links %s\n", name)
+		return nil
+	}
+	fmt.Printf("\nrepos in dev mode that link %s:\n", name)
+	w := table()
+	fmt.Fprintln(w, "REPO\tFOLDER\tSTATE")
+	for _, d := range deps {
+		var state []string
+		if d.Worktree {
+			state = append(state, "own worktree")
+		}
+		if d.Moved {
+			state = append(state, "moved since its dev on")
+		}
+		if len(state) == 0 {
+			state = append(state, "linked")
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\n", d.Repo, dagbump.CompactPath(d.Dir), strings.Join(state, ", "))
+	}
+	return w.Flush()
 }
 
 func printDevLinks(s *dagbump.DevState) error {

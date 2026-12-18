@@ -631,7 +631,7 @@ type planNodeView struct {
 }
 
 func planCmd() *cobra.Command {
-	var changed, write, vuln bool
+	var changed, write, vuln, cascade bool
 	var exclude, notScanned, to []string
 	var out, carry, severity string
 	c := &cobra.Command{
@@ -643,6 +643,10 @@ downstream, and orders them into waves. Each unit's action is release (lib),
 update (app: deps only) or none. It fetches origin's tags into every clone
 first, so versions match origin, and it reads live state, so rerun it after
 each release to see what is left.
+
+Run from a repo in dev mode, it keeps to that repo and what it depends on, as
+--to <repo> does, when every seed is that repo or below it. --cascade adds the
+repo's dependents.
 
 It warns about an npm update to a version npm doesn't serve, when the plan
 doesn't release that upstream. A staged tag with no GitHub release is the
@@ -695,6 +699,14 @@ dependency update. A plan carried from a --vuln plan scans again.`,
 				}
 				opts.Hold = old.Held(g)
 				vuln = vuln || old.Vuln
+			}
+			if len(to) == 0 && !cascade {
+				if name := cwdDevProject(m); name != "" {
+					if t := g.DevScope(g.Project(name), opts.Seeds); t != nil {
+						opts.Target = t
+						fmt.Fprintf(os.Stderr, "%s is in dev mode, so the plan keeps to %s and what it depends on; --cascade adds its dependents\n", name, name)
+					}
+				}
 			}
 			if len(opts.Seeds) == 0 && !changed && !vuln {
 				return fmt.Errorf("name the projects to start from, or pass --changed or --vuln")
@@ -789,6 +801,7 @@ dependency update. A plan carried from a --vuln plan scans again.`,
 	c.Flags().BoolVar(&changed, "changed", false, "seed with every lib that has unreleased commits or lagging deps")
 	c.Flags().StringSliceVar(&exclude, "exclude", nil, "leave these projects or units (and what only they pull in) out")
 	c.Flags().StringSliceVar(&to, "to", nil, "keep only these projects or units and what they depend on, leaving other dependents out")
+	c.Flags().BoolVar(&cascade, "cascade", false, "in a repo in dev mode, release its dependents too")
 	c.Flags().BoolVar(&write, "write", false, "save the plan file for notes and apply")
 	c.Flags().StringVar(&out, "out", "", "plan file path (default ./dagbump.plan)")
 	c.Flags().StringVar(&carry, "carry", "", "keep bump, notes and skip from this earlier plan file where its units have not moved on")
