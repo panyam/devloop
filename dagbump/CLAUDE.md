@@ -81,3 +81,5 @@ config change.
 - `npmLinks` also links entries inside the clones (`cloneLinks`), and checks peers through the
   planned links (`DevPlan.resolve`), so a new link kind must go in before the peer check (issue
   133).
+- An entry another repo's dev on linked is `Shared` in this repo's state. `DevOffSharing` hands
+  an owned entry to a repo still listing it (`devshare.go`, issue 135).

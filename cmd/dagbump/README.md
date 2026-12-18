@@ -645,8 +645,11 @@ for the whole build. Linking one clone alone can then break the build. No tracke
   Have the bundler dedupe it, such as Vite's `resolve.dedupe`.
 - A linked package can depend on another linked package. goapplib's tsappkit-solid devDepends
   on tsappkit `^0.1.0`, so its own `node_modules` holds the published 0.1.0. `dev on` links that
-  entry to the goapplib clone's `tsappkit` too, and `dev off` puts it back. It skips an entry
-  that already points at the clone.
+  entry to the goapplib clone's `tsappkit` too, and `dev off` puts it back.
+- Two repos in dev mode can share such an entry. Say chakra's `dev on` linked it first. agni's
+  `dev on` then records it as shared, and its summary shows `(chakra)`. `dev off` in agni
+  leaves it alone. `dev off` in chakra leaves it linked too, and hands it to agni, so agni's
+  own `dev off` restores the published copy.
 - `dev on` saves what it did, and each clone's HEAD, in the git folder (`dagbump-dev.json`),
   so each worktree has its own dev mode. `dev off` undoes it and leaves the exclude lines,
   since worktrees share them.
