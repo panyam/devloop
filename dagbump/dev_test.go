@@ -356,8 +356,8 @@ func TestDevOnWarnsAboutASecondCopyOfAPeer(t *testing.T) {
 	plan, err = g.DevLinks("web", nil)
 	must(t, err)
 	got = strings.Join(plan.Warnings, "\n")
-	if !strings.Contains(got, "two copies of solid-js") || strings.Contains(got, "react") {
-		t.Fatalf("warnings = %q, want only solid-js loading twice", got)
+	if len(plan.Dups) != 1 || plan.Dups[0].Peer != "solid-js" || strings.Contains(got, "react") {
+		t.Fatalf("dups = %+v, warnings = %q, want only solid-js loading twice", plan.Dups, got)
 	}
 }
 

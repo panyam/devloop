@@ -118,6 +118,9 @@ hook it installs one: local-ci's, when the repo has scripts/local-ci.`,
 			for _, w := range plan.Warnings {
 				fmt.Printf("  ! %s\n", w)
 			}
+			for _, d := range plan.Dups {
+				fmt.Printf("  ! %s: the repo and the clone load two copies of %s (%s and %s); have the bundler dedupe it, such as Vite's resolve.dedupe\n", d.Package, d.Peer, dagbump.CompactPath(d.Mine), dagbump.CompactPath(d.Theirs))
+			}
 			fmt.Printf("linked %d project(s)\n", len(s.Links))
 			if plan.WorkFile == "dev.go.work" {
 				fmt.Printf("%s tracks go.work, so Go sees the links only with:\n  export GOWORK=%s/dev.go.work\n", name, plan.Project.Dir)
