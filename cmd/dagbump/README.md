@@ -678,6 +678,16 @@ marks it `own worktree`. Work on that dependency in the worktree. `dev on` again
 remote branch. It also deletes the branch when the branch has no commits past the default
 branch. `--share` links the clones as they are, as before.
 
+Before you work in a dependency, run `dagbump dev status` in its folder. It lists each repo in
+dev mode that links any folder of that project, the folder, and whether it is that repo's own
+worktree or has moved since its `dev on`.
+
+A plan run from a repo in dev mode keeps to that repo and what it depends on. Say chakra is in
+dev mode and you run `dagbump plan goapplib` there. The plan releases goapplib and the projects
+between it and chakra, then chakra. It leaves out jaala, agni and declaire, since they depend
+on chakra. `plan` says so on stderr. `--cascade` adds the dependents, and `--to` and `--changed`
+work as before. A seed above the repo, such as `plan agni` in chakra, also plans as before.
+
 `dev push` makes the pushed branch build in CI without the links. It pins the Go requires on
 each clone whose HEAD moved since `dev on` to that HEAD with `go get`, tidies, commits
 `Pin dev deps`, and pushes. A HEAD at a tag pins to the tag, and an untagged HEAD pins to a
