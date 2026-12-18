@@ -38,6 +38,7 @@ func TestApplyGoesOnPastAFailureToUnitsItDoesNotBlock(t *testing.T) {
 		pu.Bump, pu.Notes = "patch", "notes\n"
 	}
 	commitFile(t, base, "late.go", "package base\n")
+	sh(t, base, "git push -q origin main")
 
 	err = Apply(m, pf, ApplyOptions{Out: &strings.Builder{}})
 	if err == nil || !strings.Contains(err.Error(), "base: base moved") || !strings.Contains(err.Error(), "held back 1 unit") {

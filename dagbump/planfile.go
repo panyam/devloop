@@ -292,6 +292,9 @@ type ApplyOptions struct {
 	Now func() time.Time
 	// OTP is passed to each release; see ReleaseOptions.
 	OTP string
+	// InPlace runs each unit in the clone itself, as before issue 143,
+	// rather than in a clean worktree of origin's default branch beside it.
+	InPlace bool
 }
 
 // Apply runs the plan file unit by unit in wave order: dependency updates,
@@ -433,7 +436,40 @@ func applyFailures(failures []error, failed map[string]string) error {
 	return fmt.Errorf("%d units failed:\n  %s", len(lines), strings.Join(lines, "\n  "))
 }
 
+// applyUnit runs the unit in a clean worktree of its project (see
+// applytree.go), unless the run is a dry run or opts.InPlace is set. A
+// failed unit keeps its worktree, and a rerun goes on there.
 func applyUnit(m *Manifest, pu *PlanUnit, opts ApplyOptions, save func() error) error {
+	project, _, _ := strings.Cut(pu.Unit, "/")
+	spec := m.Find(project)
+	if opts.DryRun || opts.InPlace || spec == nil {
+		return applyUnitIn(m, pu, opts, save)
+	}
+	clone := ExpandPath(spec.Path)
+	fresh := pu.Status == "" || pu.Status == "pending"
+	tree, err := openApplyTree(clone, project, fresh, opts.Out)
+	if err != nil {
+		return err
+	}
+	if fresh {
+		def := defaultBranch(clone)
+		if _, err := git(clone, "merge-base", "--is-ancestor", pu.Head, "origin/"+def); err != nil {
+			return fmt.Errorf("the plan saw %s at %s, and origin/%s doesn't have it; apply releases from origin, so push %s, then rerun dagbump plan --write --carry <this plan>",
+				project, pu.Head, def, CompactPath(clone))
+		}
+	}
+	path, detachedAs, ahead := spec.Path, spec.DetachedAs, spec.DetachedAhead
+	spec.Path, spec.DetachedAs, spec.DetachedAhead = tree, defaultBranch(clone), true
+	err = applyUnitIn(m, pu, opts, save)
+	spec.Path, spec.DetachedAs, spec.DetachedAhead = path, detachedAs, ahead
+	if err != nil {
+		return fmt.Errorf("%w (kept %s for a look; a rerun goes on there)", err, CompactPath(tree))
+	}
+	closeApplyTree(clone, tree, opts.Out)
+	return nil
+}
+
+func applyUnitIn(m *Manifest, pu *PlanUnit, opts ApplyOptions, save func() error) error {
 	r := &Runner{DryRun: opts.DryRun, Out: opts.Out}
 	g, err := BuildGraph(m)
 	if err != nil {
