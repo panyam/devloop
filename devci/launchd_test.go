@@ -2,6 +2,7 @@ package devci
 
 import (
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -92,5 +93,45 @@ func TestAgentInstallReplacesLocalCIServe(t *testing.T) {
 	}
 	if l.loaded["gui/501/"+Label] {
 		t.Error("Stop left the agent loaded")
+	}
+}
+
+func TestAgentInstallSetsAndKeepsWorkers(t *testing.T) {
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "devci")
+	os.WriteFile(exe, []byte("binary"), 0o755)
+	agents := filepath.Join(dir, "LaunchAgents")
+	health := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	defer health.Close()
+	install := func(workers int) string {
+		t.Helper()
+		l := &fakeLaunchd{loaded: map[string]bool{}, leaving: map[string]bool{}}
+		a := &Agent{
+			Exe: exe, Bin: filepath.Join(dir, "root", "bin", "devci"), Root: filepath.Join(dir, "root"),
+			Agents: agents, Domain: "gui/501", URL: health.URL, Out: io.Discard, Launchctl: l.run,
+			Wait: time.Millisecond, Workers: workers,
+		}
+		if err := a.Install(); err != nil {
+			t.Fatal(err)
+		}
+		plist, _ := os.ReadFile(filepath.Join(agents, Label+".plist"))
+		return string(plist)
+	}
+	if got := install(0); strings.Contains(got, "-workers") {
+		t.Errorf("with no -workers, the plist should leave devci's default:\n%s", got)
+	}
+	want := "<string>-workers</string><string>10</string>"
+	if got := install(10); !strings.Contains(got, want) {
+		t.Errorf("plist lacks %q:\n%s", want, got)
+	}
+	if got := install(0); !strings.Contains(got, want) {
+		t.Errorf("a reinstall without -workers should keep 10:\n%s", got)
+	}
+}
+
+func TestCleanPathDropsClaudeSessionFolders(t *testing.T) {
+	got := CleanPath("/Users/me/.claude/rm-guard/8bf4:/opt/homebrew/bin:/Users/me/go/bin")
+	if got != "/opt/homebrew/bin:/Users/me/go/bin" {
+		t.Errorf("CleanPath = %q", got)
 	}
 }

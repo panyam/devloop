@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -28,6 +30,7 @@ type Agent struct {
 	Agents     string // the LaunchAgents folder
 	Path       string // PATH for runs, so they find the same go, node, gh and make
 	Manifest   string // dagbump's manifest for /tree, as install found it; empty for devci's default
+	Workers    int    // devci's -workers; 0 keeps the installed plist's value, or devci's default
 	Domain     string // the launchctl domain, gui/<uid>
 	URL        string // where Install checks /health
 	Out        io.Writer
@@ -51,6 +54,9 @@ func (a *Agent) Plist() string {
 	manifest := ""
 	if a.Manifest != "" {
 		manifest = "\n    <string>-manifest</string><string>" + esc(a.Manifest) + "</string>"
+	}
+	if a.Workers > 0 {
+		manifest += fmt.Sprintf("\n    <string>-workers</string><string>%d</string>", a.Workers)
 	}
 	return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -83,6 +89,9 @@ func (a *Agent) Install() error {
 	if err := os.MkdirAll(a.Agents, 0o755); err != nil {
 		return err
 	}
+	if a.Workers == 0 {
+		a.Workers = InstalledWorkers(a.plistPath(Label))
+	}
 	if err := os.WriteFile(a.plistPath(Label), []byte(a.Plist()), 0o644); err != nil {
 		return err
 	}
@@ -103,6 +112,35 @@ func (a *Agent) Install() error {
 		a.sleep()
 	}
 	return fmt.Errorf("started, but %s doesn't answer yet. Its log is %s", a.URL, filepath.Join(a.Root, "daemon.log"))
+}
+
+var workersRe = regexp.MustCompile(`<string>-workers</string><string>(\d+)</string>`)
+
+// InstalledWorkers is the -workers value in the plist at path, or 0 when it has none.
+func InstalledWorkers(path string) int {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return 0
+	}
+	m := workersRe.FindSubmatch(data)
+	if m == nil {
+		return 0
+	}
+	n, _ := strconv.Atoi(string(m[1]))
+	return n
+}
+
+// CleanPath drops PATH entries under a .claude folder. A Claude Code session puts per-session
+// folders there, such as an rm guard, and a devci installed from that session would otherwise
+// keep them for every run after the session ends.
+func CleanPath(path string) string {
+	var keep []string
+	for _, dir := range filepath.SplitList(path) {
+		if !strings.Contains(filepath.ToSlash(dir), "/.claude/") {
+			keep = append(keep, dir)
+		}
+	}
+	return strings.Join(keep, string(os.PathListSeparator))
 }
 
 // Stop removes devci's login item and stops the daemon.
