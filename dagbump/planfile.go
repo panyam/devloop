@@ -341,8 +341,21 @@ func Apply(m *Manifest, pf *PlanFile, opts ApplyOptions) error {
 	if err := checkPlanNpmLogin(m, pf, opts); err != nil {
 		return err
 	}
+	// failed holds each unit that failed or waits on one, with the unit that
+	// failed. A failure stops only the units that wait on it.
+	failed := map[string]string{}
+	var failures []error
 	for _, pu := range pf.Units {
 		if pu.Skip || pu.Status == "done" || pu.Action == "none" {
+			continue
+		}
+		if cause := blockedBy(pu, failed); cause != "" {
+			failed[pu.Unit] = cause
+			pu.Error = "waits for " + cause + ", which failed"
+			fmt.Fprintf(opts.Out, "\n== wave %d: skip %s: it %s\n", pu.Wave, pu.Unit, pu.Error)
+			if err := save(); err != nil {
+				return err
+			}
 			continue
 		}
 		if pu.Action == "release" && opts.MaxReleases > 0 && released >= opts.MaxReleases {
@@ -363,7 +376,10 @@ func Apply(m *Manifest, pf *PlanFile, opts ApplyOptions) error {
 			if serr := save(); serr != nil {
 				return errors.Join(err, serr)
 			}
-			return fmt.Errorf("%s: %w", pu.Unit, err)
+			failed[pu.Unit] = pu.Unit
+			failures = append(failures, fmt.Errorf("%s: %w", pu.Unit, err))
+			fmt.Fprintf(opts.Out, "  # %s failed; going on with the units that don't wait on it\n", pu.Unit)
+			continue
 		}
 		pu.Error = ""
 		if err := save(); err != nil {
@@ -376,7 +392,45 @@ func Apply(m *Manifest, pf *PlanFile, opts ApplyOptions) error {
 	if opts.DryRun {
 		fmt.Fprintln(opts.Out, "\n# dry run: later waves show their updates against today's tags, since nothing upstream was released")
 	}
-	return nil
+	return applyFailures(failures, failed)
+}
+
+// blockedBy names the failed unit pu waits on, directly or through another
+// blocked unit, or returns "".
+func blockedBy(pu *PlanUnit, failed map[string]string) string {
+	for _, w := range pu.WaitsFor {
+		if cause, ok := failed[w]; ok {
+			return cause
+		}
+	}
+	return ""
+}
+
+// applyFailures reports every unit that failed, and how many units each
+// failure held back, as one error.
+func applyFailures(failures []error, failed map[string]string) error {
+	if len(failures) == 0 {
+		return nil
+	}
+	held := map[string]int{}
+	for unit, cause := range failed {
+		if unit != cause {
+			held[cause]++
+		}
+	}
+	var lines []string
+	for _, err := range failures {
+		line := err.Error()
+		unit, _, _ := strings.Cut(line, ":")
+		if n := held[unit]; n > 0 {
+			line += fmt.Sprintf(" (held back %s)", plural(n, "unit", "units"))
+		}
+		lines = append(lines, line)
+	}
+	if len(lines) == 1 {
+		return errors.New(lines[0])
+	}
+	return fmt.Errorf("%d units failed:\n  %s", len(lines), strings.Join(lines, "\n  "))
 }
 
 func applyUnit(m *Manifest, pu *PlanUnit, opts ApplyOptions, save func() error) error {
