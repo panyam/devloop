@@ -123,6 +123,7 @@ hook it installs one: local-ci's, when the repo has scripts/local-ci.`,
 			if dryRun {
 				fmt.Printf("  # %s\n", dash(note))
 			} else {
+				plan.NoteOwners(g.DevStates(plan.Project.Dir))
 				fmt.Print(plan.Summary(note))
 			}
 			if problems := plan.Problems(); problems != "" {
@@ -190,7 +191,7 @@ target.
 				}
 			}
 			fmt.Printf("dev off %s\n", name)
-			s, err := dagbump.DevOff(p.Dir, r)
+			s, err := dagbump.DevOffSharing(p.Dir, r, g.DevStates(p.Dir))
 			if err != nil {
 				return err
 			}

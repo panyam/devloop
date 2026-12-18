@@ -11,7 +11,8 @@ import (
 // Summary is what dev on prints after it made the links: the Go work file,
 // the npm links grouped by the folder holding each node_modules, and the
 // hook note from InstallDevGuard. Folders in the repo show relative to it,
-// and folders in a clone show as project/path. Problems follows it.
+// and folders in a clone show as project/path. An entry another repo's dev
+// mode linked shows that repo from Owners. Problems follows it.
 func (d *DevPlan) Summary(hook string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "dev on %s: %d project(s) linked\n\n", d.Project.Name, len(d.Links))
@@ -20,9 +21,21 @@ func (d *DevPlan) Summary(hook string) string {
 	}
 	// The repo's own entries come first, then those inside the clones.
 	var rows, inClones [][3]string
-	for _, l := range d.Npm {
+	shared := map[*NpmLink]bool{}
+	for _, l := range d.Shared {
+		shared[l] = true
+	}
+	for _, l := range append(append([]*NpmLink{}, d.Npm...), d.Shared...) {
 		folder := filepath.Dir(filepath.Dir(entryRoot(l)))
-		row := [3]string{d.label(folder + "/"), l.Package, d.label(l.Target)}
+		to := d.label(l.Target)
+		if shared[l] {
+			owner := d.Owners[l.Path]
+			if owner == "" {
+				owner = "already linked"
+			}
+			to += " (" + owner + ")"
+		}
+		row := [3]string{d.label(folder + "/"), l.Package, to}
 		if _, ok := under(d.Project.Dir, folder); ok {
 			rows = append(rows, row)
 		} else {

@@ -4,6 +4,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -64,5 +65,63 @@ func TestDevOnAgainKeepsItsCloneLinks(t *testing.T) {
 	}
 	if !found {
 		t.Error("after dev on again, web1's state no longer lists ui's core entry, so dev off would leave it linked")
+	}
+}
+
+func TestDevOnRecordsALinkAnotherRepoMadeAsShared(t *testing.T) {
+	g, entry, _, _ := sharedFixture(t)
+	devOn(t, g, "web1")
+	web2 := g.Project("web2").Dir
+	plan, err := g.DevLinks("web2", nil)
+	must(t, err)
+	if len(plan.Shared) != 1 || plan.Shared[0].Path != entry {
+		t.Fatalf("shared = %+v, want ui's core entry", plan.Shared)
+	}
+	plan.NoteOwners(g.DevStates(web2))
+	if got := plan.Summary(""); !strings.Contains(got, "kit/ui/  @acme/core → kit/core (web1)") {
+		t.Errorf("summary lacks the shared row:\n%s", got)
+	}
+	_, err = plan.Apply(&Runner{Out: io.Discard})
+	must(t, err)
+	s, err := ReadDevState(web2)
+	must(t, err)
+	for _, n := range s.Npm {
+		if n.Path == entry && !n.Shared {
+			t.Errorf("web2 records ui's core entry as its own")
+		}
+	}
+}
+
+func TestDevOffHandsALinkToTheRepoStillUsingIt(t *testing.T) {
+	g, entry, published, core := sharedFixture(t)
+	devOn(t, g, "web1")
+	devOn(t, g, "web2")
+	web1, web2 := g.Project("web1").Dir, g.Project("web2").Dir
+	_, err := DevOffSharing(web1, &Runner{Out: io.Discard}, g.DevStates(web1))
+	must(t, err)
+	if got := linkOf(t, entry); got != core {
+		t.Fatalf("web2 still uses ui's core entry, yet web1's dev off left it at %q", got)
+	}
+	_, err = DevOff(web2, &Runner{Out: io.Discard})
+	must(t, err)
+	if got := linkOf(t, entry); got != published {
+		t.Fatalf("after both dev offs, ui's core entry = %q, want %s back", got, published)
+	}
+}
+
+func TestDevOffLeavesASharedLinkToItsOwner(t *testing.T) {
+	g, entry, published, core := sharedFixture(t)
+	devOn(t, g, "web1")
+	devOn(t, g, "web2")
+	web1, web2 := g.Project("web1").Dir, g.Project("web2").Dir
+	_, err := DevOffSharing(web2, &Runner{Out: io.Discard}, g.DevStates(web2))
+	must(t, err)
+	if got := linkOf(t, entry); got != core {
+		t.Fatalf("web1 linked ui's core entry, yet web2's dev off left it at %q", got)
+	}
+	_, err = DevOffSharing(web1, &Runner{Out: io.Discard}, g.DevStates(web1))
+	must(t, err)
+	if got := linkOf(t, entry); got != published {
+		t.Fatalf("after both dev offs, ui's core entry = %q, want %s back", got, published)
 	}
 }

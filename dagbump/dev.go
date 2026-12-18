@@ -61,6 +61,13 @@ type DevPlan struct {
 	// Dups lists each peer that loads twice once the links are made, once
 	// per pair of folders.
 	Dups []PeerDup
+	// Shared lists entries inside the clones that already point where dev
+	// on would link them, because another repo's dev on linked them. Apply
+	// records them as shared and changes nothing on disk.
+	Shared []*NpmLink
+	// Owners names the repo in dev mode that linked each shared entry, by
+	// its path. NoteOwners fills it.
+	Owners map[string]string
 }
 
 // PeerDup is a peer dependency of a linked package that Node loads twice:
@@ -318,7 +325,7 @@ func (d *DevPlan) cloneLinks(target map[string]string, done map[string]bool) {
 	owned := map[string]bool{}
 	if s, err := ReadDevState(d.Project.Dir); err == nil && s != nil {
 		for _, n := range s.Npm {
-			owned[n.Path] = true
+			owned[n.Path] = !n.Shared
 		}
 	}
 	for i := 0; i < len(queue); i++ {
@@ -337,6 +344,8 @@ func (d *DevPlan) cloneLinks(target map[string]string, done map[string]bool) {
 				continue
 			}
 			if sameFolder(entry, to) && !owned[entry] {
+				done[entry] = true
+				d.Shared = append(d.Shared, &NpmLink{Package: name, Path: entry, Target: to})
 				add(to)
 				continue
 			}
@@ -482,6 +491,9 @@ type NpmLinkState struct {
 	Was string `json:"was,omitempty"`
 	// Moved is where dev on moved an entry that was a real folder.
 	Moved string `json:"moved,omitempty"`
+	// Shared marks an entry inside a clone that another repo's dev on
+	// linked. This repo uses it, and dev off leaves it to that repo.
+	Shared bool `json:"shared,omitempty"`
 }
 
 const devStateFile = "dagbump-dev.json"
@@ -581,6 +593,10 @@ func (d *DevPlan) Apply(r *Runner) (*DevState, error) {
 		}
 		s.Npm = append(s.Npm, ls)
 	}
+	for _, l := range d.Shared {
+		r.Note("use %s, which another repo's dev mode linked", CompactPath(l.Path))
+		s.Npm = append(s.Npm, &NpmLinkState{NpmLink: *l, Shared: true})
+	}
 	if r.DryRun {
 		return s, nil
 	}
@@ -590,6 +606,7 @@ func (d *DevPlan) Apply(r *Runner) (*DevState, error) {
 // link points the entry at its clone, and records what was there: the
 // symlink target a package manager made, or where a real folder moved.
 func (ls *NpmLinkState) link() error {
+	ls.Shared = false
 	fi, err := os.Lstat(ls.Path)
 	if err != nil {
 		return err
@@ -648,7 +665,17 @@ func writeDevState(dir string, s *DevState) error {
 // DevOff turns dev mode off in the repo at dir and returns the state it
 // undid, or nil when the repo was not in dev mode. An npm entry that a
 // package manager has replaced since dev on stays as the manager left it.
+// It leaves a shared entry to the repo that linked it. Use DevOffSharing to
+// hand an entry to another repo still using it.
 func DevOff(dir string, r *Runner) (*DevState, error) {
+	return DevOffSharing(dir, r, nil)
+}
+
+// DevOffSharing is DevOff that also checks others, the dev state of the
+// other repos in dev mode. An entry this repo linked that another repo
+// still lists stays linked, and that repo takes it over, with what the
+// entry was before, so its own dev off restores it.
+func DevOffSharing(dir string, r *Runner, others []*DevStateAt) (*DevState, error) {
 	s, err := ReadDevState(dir)
 	if err != nil || s == nil {
 		return nil, err
@@ -656,8 +683,17 @@ func DevOff(dir string, r *Runner) (*DevState, error) {
 	if s.WorkFile != "" {
 		r.Note("remove %s", s.WorkFile)
 	}
+	heir := map[*NpmLinkState]*DevStateAt{}
 	for _, l := range s.Npm {
-		r.Note("unlink %s", relOrAbs(dir, l.Path))
+		switch {
+		case l.Shared:
+			r.Note("leave %s to the repo that linked it", relOrAbs(dir, l.Path))
+		case l.user(others) != nil:
+			heir[l] = l.user(others)
+			r.Note("leave %s linked: %s uses it", relOrAbs(dir, l.Path), heir[l].Label())
+		default:
+			r.Note("unlink %s", relOrAbs(dir, l.Path))
+		}
 	}
 	if r.DryRun {
 		return s, nil
@@ -670,7 +706,16 @@ func DevOff(dir string, r *Runner) (*DevState, error) {
 		}
 	}
 	for _, l := range s.Npm {
+		if l.Shared {
+			continue
+		}
 		if cur, err := os.Readlink(l.Path); err != nil || cur != l.Target {
+			continue
+		}
+		if h := heir[l]; h != nil {
+			if err := h.takeOver(l); err != nil {
+				return nil, err
+			}
 			continue
 		}
 		if err := os.Remove(l.Path); err != nil {
