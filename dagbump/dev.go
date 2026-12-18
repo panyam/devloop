@@ -1454,6 +1454,12 @@ func (g *Graph) DevPush(p *Project, r *Runner, opts DevPinOptions) (string, erro
 	if err != nil {
 		return "", err
 	}
+	if subject == "" {
+		if _, _, pushed, err := DevLinkHealth(p.Dir); err == nil && pushed {
+			r.Note("%s: nothing to push; HEAD is already on origin", p.Name)
+			return "", nil
+		}
+	}
 	push := "git push"
 	if _, err := git(p.Dir, "rev-parse", "--abbrev-ref", "@{upstream}"); err != nil {
 		push = "git push -u origin HEAD"
