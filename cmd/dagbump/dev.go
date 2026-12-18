@@ -74,13 +74,20 @@ func devGraphWith(name string, build func(*dagbump.Manifest) (*dagbump.Graph, er
 
 func devOnCmd() *cobra.Command {
 	var to []string
-	var dryRun bool
+	var dryRun, share bool
 	c := &cobra.Command{
 		Use:   "on [project]",
 		Short: "Link a repo to local clones of every manifest project below it",
 		Long: `Run again to refresh the links, for example after pnpm install replaced the
 node_modules entries. --to name=folder links one project to another clone,
 such as a feature worktree.
+
+A clone that can't be shared gets a worktree of its own, beside it, on branch
+dev/<repo>-<branch> from origin's default branch. That happens when another
+repo in dev mode links the clone, when it has uncommitted changes, or when it
+is off its default branch. A new worktree gets npm install and build when the
+repo uses npm. dev on again keeps the worktree, and dev off removes it once
+it holds nothing unpushed. --share links the clones as they are.
 
 It also makes the clone's pre-push hook run dagbump dev check, so a plain git
 push in dev mode stops until dev push has pinned the moved clones. With no
@@ -99,10 +106,6 @@ hook it installs one: local-ci's, when the repo has scripts/local-ci.`,
 				}
 				over[k] = v
 			}
-			plan, err := g.DevLinks(name, over)
-			if err != nil {
-				return err
-			}
 			// A real run prints a summary; the steps show only on a
 			// failure, or with --dry-run.
 			var steps bytes.Buffer
@@ -110,6 +113,17 @@ hook it installs one: local-ci's, when the repo has scripts/local-ci.`,
 			if dryRun {
 				fmt.Printf("dev on %s (dry run)\n", name)
 				r.Out = os.Stdout
+			}
+			var isos []*dagbump.Isolation
+			if !share {
+				if isos, err = g.DevIsolations(name, over); err != nil {
+					return err
+				}
+			}
+			plan, err := g.DevLinksIsolated(name, over, isos, r)
+			if err != nil {
+				os.Stdout.Write(steps.Bytes())
+				return err
 			}
 			if _, err := plan.Apply(r); err != nil {
 				os.Stdout.Write(steps.Bytes())
@@ -125,6 +139,9 @@ hook it installs one: local-ci's, when the repo has scripts/local-ci.`,
 			} else {
 				plan.NoteOwners(g.DevStates(plan.Project.Dir))
 				fmt.Print(plan.Summary(note))
+			}
+			if len(isos) > 0 {
+				fmt.Print(isolationSummary(isos))
 			}
 			if problems := plan.Problems(); problems != "" {
 				fmt.Printf("\n%s", problems)
@@ -144,6 +161,7 @@ hook it installs one: local-ci's, when the repo has scripts/local-ci.`,
 	}
 	c.Flags().StringSliceVar(&to, "to", nil, "link a project to another clone: name=folder")
 	c.Flags().BoolVar(&dryRun, "dry-run", false, "print the links only")
+	c.Flags().BoolVar(&share, "share", false, "link every manifest clone, even one another repo in dev mode links")
 	return c
 }
 
@@ -197,6 +215,8 @@ target.
 			}
 			if s == nil {
 				fmt.Println("not in dev mode")
+			} else {
+				g.RemoveDevWorktrees(s, r)
 			}
 			if !release {
 				return nil
@@ -366,6 +386,9 @@ func printDevLinks(s *dagbump.DevState) error {
 		if !pushed {
 			state = append(state, "HEAD not pushed")
 		}
+		if l.Worktree {
+			state = append(state, "own worktree")
+		}
 		if len(state) == 0 {
 			state = append(state, "clean, pushed")
 		}
@@ -453,4 +476,16 @@ func runPrefixed(ctx context.Context, w dagbump.WatchCmd) error {
 	err := cmd.Run()
 	pw.Close()
 	return err
+}
+
+// isolationSummary lists the dependencies dev on gave a worktree of their
+// own, and why each clone could not be shared.
+func isolationSummary(isos []*dagbump.Isolation) string {
+	var b strings.Builder
+	b.WriteString("\n  own worktrees, since these clones can't be shared:\n")
+	for _, i := range isos {
+		fmt.Fprintf(&b, "    %s: %s on %s (%s: %s)\n", i.Project, dagbump.CompactPath(i.Dir), i.Branch, dagbump.CompactPath(i.Clone), i.Reason)
+	}
+	b.WriteString("  Work on these dependencies in those folders. dev push pins their branches once pushed.\n")
+	return b.String()
 }

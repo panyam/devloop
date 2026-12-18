@@ -660,6 +660,24 @@ for the whole build. Linking one clone alone can then break the build. No tracke
   so each worktree has its own dev mode. `dev off` undoes it and leaves the exclude lines,
   since worktrees share them.
 
+Two repos in dev mode can need one clone. Say agni is in dev mode and has committed in
+`~/newstack/servicekit/master`. chakra's `dev on` then links its own worktree,
+`~/newstack/servicekit/dev-chakra-main`, on branch `dev/chakra-main` from origin's default
+branch. Otherwise chakra's `dev push` would pin agni's commits. `dev on` makes a worktree like
+this for a clone in three cases:
+
+- another repo in dev mode works in it: the clone moved since that repo's `dev on`. A clone
+  another repo only links is shared, since `dev on` links every project below a repo.
+- it has uncommitted changes to tracked files.
+- it is off its default branch.
+
+A new worktree gets `install` and `build` for its public npm packages when the repo uses npm,
+since a link serves built output. `dev on` prints each worktree and why, and `dev status`
+marks it `own worktree`. Work on that dependency in the worktree. `dev on` again keeps it.
+`dev off` removes it when it holds no uncommitted changes and no commits missing from every
+remote branch. It also deletes the branch when the branch has no commits past the default
+branch. `--share` links the clones as they are, as before.
+
 `dev push` makes the pushed branch build in CI without the links. It pins the Go requires on
 each clone whose HEAD moved since `dev on` to that HEAD with `go get`, tidies, commits
 `Pin dev deps`, and pushes. A HEAD at a tag pins to the tag, and an untagged HEAD pins to a
