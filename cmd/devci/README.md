@@ -30,7 +30,7 @@ devci install
   run's commit opts in. The branch on GitHub is still at the run's commit. devci then dispatches
   each opted-in workflow on the branch, shows the run as `github`, and posts `ci/local` from the
   workflows' results. A newer push cancels the GitHub runs. Main runs never leave, since a
-  passing one tags the next release. A run that stays records why on its page.
+  passing one tags the next release. When a run doesn't qualify, its page says why.
 - A workflow opts in with a `workflow_dispatch:` trigger, and a third clause in each guarded job:
 
   ```yaml
