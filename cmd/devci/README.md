@@ -25,6 +25,17 @@ devci install
 - One repo holds at most half the workers, rounded up (`serve -per-repo N` changes it). Say three
   chakra PRs push while devloop's run waits. With 3 workers, chakra gets 2, and devloop's run
   takes the third. A worker takes the oldest queued run whose repo is under its cap.
+- A push run queued longer than `serve -overflow-after` (5m) goes to GitHub Actions, when three
+  things hold. The repo is public, since GitHub bills a private repo's minutes. A workflow at the
+  run's commit opts in. The branch on GitHub is still at the run's commit. devci then dispatches
+  each opted-in workflow on the branch, shows the run as `github`, and posts `ci/local` from the
+  workflows' results. A newer push cancels the GitHub runs. Main runs never leave, since a
+  passing one tags the next release. A run that stays records why on its page.
+- A workflow opts in with a `workflow_dispatch:` trigger, and a third clause in each guarded job:
+
+  ```yaml
+  if: vars.CI_MODE != 'local' || github.event.pull_request.head.repo.fork || github.event_name == 'workflow_dispatch'
+  ```
 - `devci status` says whether the daemon answers, and lists unfinished runs.
 - `devci stop` unloads the agent and removes it. Pushes in local mode then run `make ci` inline.
 - `devci add [owner/name]` makes the daemon clone a repo before its first push. With no name it

@@ -8,6 +8,9 @@ endpoint or behaviour change. Issue numbers before the move (#39 to #56) are ci-
   dependency unless a ticket decides it.
 - GitHub sits behind the `GitHub` interface in `queue.go` (fake: `fakeGH` in `queue_test.go`).
   The App's REST calls go to `App.API`, which tests point at `httptest`.
+- `overflow.go` sends a queued push run to GitHub Actions (`OnGitHub` state) and follows its
+  workflow runs. `followSent` also follows runs sent before a restart, so `Start` leaves them
+  alone (issue 138).
 - Job kinds: push (the hook's runner, allowlisted), main (the watcher's, runs the commit's
   `scripts/local-ci`), batch (a merge-queue batch, run like main, `mergequeue.go`) and heavy
   (`make ci-heavy`, own lane, posts `ci/local-heavy`).
