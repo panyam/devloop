@@ -9,8 +9,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -642,6 +644,10 @@ update (app: deps only) or none. It fetches origin's tags into every clone
 first, so versions match origin, and it reads live state, so rerun it after
 each release to see what is left.
 
+It warns about an npm update to a version npm doesn't serve, when the plan
+doesn't release that upstream. A staged tag with no GitHub release is the
+usual cause, and apply would wait for it and fail; dagbump publish fixes it.
+
 --write saves the plan to dagbump.plan (or --out): each unit's commits, changed
 folders and dependency updates, with empty bump and notes fields to fill in.
 dagbump apply then runs it.
@@ -709,6 +715,7 @@ dependency update. A plan carried from a --vuln plan scans again.`,
 			for _, p := range g.NotLoaded() {
 				fmt.Fprintf(os.Stderr, "! not loaded, left out of the plan: %s: %v\n", p.Name, p.LoadErr)
 			}
+			warnUnpublishedNpm(g.UnpublishedNpm(plan, dagbump.NpmServes))
 			var pf *dagbump.PlanFile
 			if write || old != nil {
 				if pf, err = g.NewPlanFile(plan, args, changed); err != nil {
@@ -1245,3 +1252,19 @@ folder.`,
 }
 
 const checkLevelHelp = "what the check after a dependency update runs: test (go vet and go test, npm build and test scripts) or build (go build, npm build script); a repo's check: replaces both"
+
+// warnUnpublishedNpm says which npm updates apply would wait on in vain,
+// and how to publish them first.
+func warnUnpublishedNpm(missing []dagbump.UnpublishedNpm) {
+	ups := map[string]string{}
+	for _, m := range missing {
+		up := m.Upstream.Project.Name
+		fmt.Fprintf(os.Stderr, "! npm has no %s@%s, and %s's update moves to it. This plan does not release %s, so nothing in it publishes the package.\n",
+			m.Package, strings.TrimPrefix(m.Version, "v"), m.Unit, up)
+		ups[up] = m.Version
+	}
+	for _, up := range slices.Sorted(maps.Keys(ups)) {
+		fmt.Fprintf(os.Stderr, "  If %s %s has no GitHub release (devci's tag-next tags without one), run `dagbump publish %s` first: its CI publishes the package from the release. Otherwise apply waits for it (--wait, 10m by default) and then fails.\n",
+			up, ups[up], up)
+	}
+}

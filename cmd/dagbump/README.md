@@ -609,6 +609,12 @@ versions it pins; a cascade catches dependents up separately.
 
 `publish` honours release windows and freezes as `release` does.
 
+A staged tag publishes no npm package until its release exists. A dependent's update then
+waits for a version that never arrives, and fails after `--wait`. `dagbump plan` warns first.
+It runs `npm view` on each npm version a unit's update moves to, when the plan doesn't release
+that upstream itself. For each version npm doesn't serve, it prints a `! npm has no` line, and
+then suggests `dagbump publish <upstream>`.
+
 ## Dev mode
 
 Say you change goapplib for agni. Without dev mode, goapplib needs a tag and a release, and
