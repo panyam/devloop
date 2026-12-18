@@ -52,7 +52,7 @@ Typical flow:
 	root.PersistentFlags().StringVar(&manifestPath, "manifest", dagbump.DefaultManifestPath(), "manifest file ($DAGBUMP_MANIFEST)")
 	root.PersistentFlags().BoolVar(&jsonOut, "json", false, "print JSON")
 	root.AddCommand(manifestCmd(), discoverCmd(), addCmd(), removeCmd(), linkCmd(), unlinkCmd(), initCmd(),
-		listCmd(), statusCmd(), graphCmd(), planCmd(), notesCmd(), applyCmd(), contextCmd(), updateCmd(), releaseCmd(), publishCmd())
+		listCmd(), statusCmd(), graphCmd(), planCmd(), notesCmd(), applyCmd(), contextCmd(), updateCmd(), releaseCmd(), publishCmd(), devCmd())
 	if err := root.Execute(); err != nil {
 		os.Exit(1)
 	}

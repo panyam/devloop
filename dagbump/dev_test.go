@@ -1,7 +1,9 @@
 package dagbump
 
 import (
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -72,8 +74,8 @@ func TestDevLinksKeepATrackedGoWork(t *testing.T) {
 
 func TestDevLinksFindTheInstalledPackage(t *testing.T) {
 	g := npmAppFixture(t, map[string]string{
-		"package.json":     `{"name": "web", "private": true, "workspaces": ["ui"]}` + "\n",
-		"ui/package.json":  `{"name": "ui", "private": true, "dependencies": {"@acme/kit": "^1.0.0"}}` + "\n",
+		"package.json":    `{"name": "web", "private": true, "workspaces": ["ui"]}` + "\n",
+		"ui/package.json": `{"name": "ui", "private": true, "dependencies": {"@acme/kit": "^1.0.0"}}` + "\n",
 	})
 	web := g.Project("web").Dir
 	plan, err := g.DevLinks("web", nil)
@@ -91,5 +93,79 @@ func TestDevLinksFindTheInstalledPackage(t *testing.T) {
 	}
 	if plan.GoWork != nil {
 		t.Fatalf("no Go module is linked, yet go.work = %s", plan.GoWork)
+	}
+}
+
+func TestDevOnAndOff(t *testing.T) {
+	g, err := BuildGraph(cascadeFixture(t))
+	must(t, err)
+	app := g.Project("app").Dir
+	plan, err := g.DevLinks("app", nil)
+	must(t, err)
+	out := &strings.Builder{}
+	_, err = plan.Apply(&Runner{Out: out})
+	must(t, err)
+
+	if st, _ := git(app, "status", "--porcelain"); st != "" {
+		t.Fatalf("dev on left git status non-empty:\n%s", st)
+	}
+	cmd := exec.Command("go", "list", "-m", "example.com/base")
+	cmd.Dir = app
+	cmd.Env = append(os.Environ(), "GOFLAGS=", "GOPROXY=off", "GOWORK=")
+	got, err := cmd.CombinedOutput()
+	if err != nil || !strings.Contains(string(got), "=> "+g.Project("base").Dir) {
+		t.Fatalf("go list -m example.com/base in dev mode = %s, %v; want the local clone", got, err)
+	}
+	if s, err := ReadDevState(app); err != nil || s == nil || len(s.Links) != 2 {
+		t.Fatalf("state = %+v, %v", s, err)
+	}
+
+	s, err := DevOff(app, &Runner{Out: out})
+	must(t, err)
+	if s == nil {
+		t.Fatal("DevOff found no state")
+	}
+	if _, err := os.Stat(filepath.Join(app, "go.work")); !os.IsNotExist(err) {
+		t.Fatalf("go.work still there after dev off: %v", err)
+	}
+	if s, err := ReadDevState(app); err != nil || s != nil {
+		t.Fatalf("state after dev off = %+v, %v", s, err)
+	}
+}
+
+func TestDevOnRefusesAForeignGoWork(t *testing.T) {
+	g, err := BuildGraph(cascadeFixture(t))
+	must(t, err)
+	app := g.Project("app").Dir
+	must(t, os.WriteFile(filepath.Join(app, "go.work"), []byte("go 1.22\n\nuse .\n"), 0o644))
+	plan, err := g.DevLinks("app", nil)
+	must(t, err)
+	if _, err := plan.Apply(&Runner{Out: io.Discard}); err == nil || !strings.Contains(err.Error(), "dev mode did not write it") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestDevOnPointsAnInstalledPackageAtTheClone(t *testing.T) {
+	g := npmAppFixture(t, map[string]string{
+		"package.json": `{"name": "web", "private": true, "dependencies": {"@acme/kit": "^1.0.0"}}` + "\n",
+	})
+	web, kit := g.Project("web").Dir, g.Project("kit").Dir
+	store := filepath.Join(web, "node_modules", ".pnpm", "kit")
+	must(t, os.MkdirAll(store, 0o755))
+	entry := filepath.Join(web, "node_modules", "@acme", "kit")
+	must(t, os.MkdirAll(filepath.Dir(entry), 0o755))
+	must(t, os.Symlink("../.pnpm/kit", entry))
+
+	plan, err := g.DevLinks("web", nil)
+	must(t, err)
+	_, err = plan.Apply(&Runner{Out: io.Discard})
+	must(t, err)
+	if to, _ := os.Readlink(entry); to != kit {
+		t.Fatalf("entry points at %q, want %s", to, kit)
+	}
+	_, err = DevOff(web, &Runner{Out: io.Discard})
+	must(t, err)
+	if to, _ := os.Readlink(entry); to != "../.pnpm/kit" {
+		t.Fatalf("after dev off the entry points at %q, want ../.pnpm/kit", to)
 	}
 }
