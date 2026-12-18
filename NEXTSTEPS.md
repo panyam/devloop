@@ -5,15 +5,11 @@ Maintained by /checkpoint: one thread per branch, pruned when the branch merges.
 
 ## At a glance
 
-- No open devloop branches. #140 (the dev-mode flow) is in progress: #141 gave `dev on` its own
-  worktree of a clone another dev-mode repo moved, or one that is dirty or off its default
-  branch. #142 made `dev status` list a project's dev-mode dependents and kept a dev-mode `plan`
-  to the repo (`--cascade` adds dependents). Neither has run on a real dev on yet. Next in #140:
-  `dagbump push` (push moved clones, then pin), `dev tag` (`-dev.N` prerelease), `dev release`
-  (merge main into each `dev/` branch, fast-forward main, then a scoped apply), the pnpm
-  `enable-global-virtual-store` trial. The `/dagbump` skill
-  (`~/newstack/skills/main/skills/dagbump/SKILL.md`) doesn't cover `--share`, `--cascade` or
-  dependents yet; another session has uncommitted edits there.
+- No open devloop branches. #140 closed: the dev-mode flow is `dev on` (isolates a clone another
+  repo works in), work, `dagbump push`, `dev tag` (`-dev.N`), `dev release --agent ... --yes`.
+  None of it has run on a real repo yet; try it on the next agni or chakra change. The `/dagbump`
+  skill (`~/newstack/skills/main/skills/dagbump/SKILL.md`) doesn't cover `--share`, `--cascade`,
+  dependents, `push`, `dev tag` or `dev release` yet; another session had uncommitted edits there.
 - agni's merge queue is on: `CI_QUEUE=on`, `devci add panyam/agni`, and a `queue` label. Its first
   batch was #2169. PR pushes skip `browser-test`, which runs on `mq/**` batches and main
   (agni#2541). Queue follow-ups: #125 (skip drafts, a batch-only status).
@@ -34,7 +30,7 @@ Maintained by /checkpoint: one thread per branch, pruned when the branch merges.
   (`<repo>/dagbump-apply`), resumes a release whose push failed, skips the proxy wait for a
   private repo, and keeps going past a failure. No live cascade has used it yet; watch the first
   npm unit (a fresh tree has no `node_modules` beyond what the update installs) and PR mode.
-- This run: merged PR 144 (closes #143).
+- This run: merged #145, #146 and #147, and closed #140.
 
 ## Across threads
 
