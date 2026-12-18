@@ -292,8 +292,11 @@ func devCheckCmd() *cobra.Command {
 		Long: `The pre-push hook runs it, and dev on installs that hook. It passes at once
 when the repo is not in dev mode. In dev mode it fails when dev push would
 still pin a clone, or when a linked clone has uncommitted changes or an
-unpushed HEAD. The message lists the clones and ends with the fix: dagbump
-dev push. git push --no-verify skips the hook.`,
+unpushed HEAD. The message lists each moved clone and how far its HEAD is
+from its last tag, then gives the command for each way on: dagbump dev push
+for work in progress, dagbump dev off --release for a release, and dagbump
+dev off for a push that doesn't need the clones. git push --no-verify skips
+the hook.`,
 		Args:          cobra.MaximumNArgs(1),
 		SilenceUsage:  true,
 		SilenceErrors: true,
@@ -309,7 +312,7 @@ dev push. git push --no-verify skips the hook.`,
 				err = g.DevCheck(g.Project(name))
 			}
 			if err != nil {
-				fmt.Fprintf(os.Stderr, "dagbump dev check: %v\n", err)
+				fmt.Fprintf(os.Stderr, "dagbump dev check (the pre-push guard): %v\n", err)
 				os.Exit(1)
 			}
 			return nil

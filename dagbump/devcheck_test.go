@@ -28,7 +28,12 @@ func TestDevCheckRefusesAMovedCloneUntilItIsPinned(t *testing.T) {
 	if err == nil {
 		t.Fatal("mid moved since dev on and app still requires v0.2.0, yet DevCheck passed")
 	}
-	for _, want := range []string{"go get example.com/mid@" + head, "dagbump dev push"} {
+	for _, want := range []string{
+		"go get example.com/mid@" + head,
+		"mid (", head[:12] + ", untagged, 1 commit past v0.2.0",
+		"dagbump dev push", "dagbump dev off --release", "dagbump dev off, then git push",
+		"git push --no-verify",
+	} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("err lacks %q:\n%v", want, err)
 		}

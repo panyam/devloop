@@ -1300,9 +1300,11 @@ func npmSpecIn(p *Project, name string) string {
 // DevCheck reports whether a push of the repo at p leaves CI building what
 // dev mode built. It returns nil when the repo is not in dev mode, or when
 // dev push would pin nothing and every linked clone is clean. Otherwise its
-// error lists each linked clone with uncommitted changes, each one DevPin
-// would refuse, and the steps dev push would run. Uncommitted changes in p
-// itself don't count, since a push sends only commits. It changes nothing.
+// error is the pre-push guard's whole message, written for a reader who may
+// not know dev mode: why the push stopped, each moved clone and how far its
+// HEAD is from its last tag, what to fix first, and the command for each way
+// on (dev push, dev off --release, dev off). Uncommitted changes in p itself
+// don't count, since a push sends only commits. It changes nothing.
 func (g *Graph) DevCheck(p *Project) error {
 	s, err := ReadDevState(p.Dir)
 	if err != nil || s == nil {
@@ -1312,15 +1314,15 @@ func (g *Graph) DevCheck(p *Project) error {
 	if err != nil {
 		return err
 	}
-	var lines []string
+	var fix []string
 	for _, l := range s.Links {
 		if picked[l.Project] {
 			continue
 		}
 		if _, dirty, _, err := DevLinkHealth(l.Dir); err != nil {
-			lines = append(lines, err.Error())
+			fix = append(fix, err.Error())
 		} else if dirty {
-			lines = append(lines, fmt.Sprintf("%s (%s) has uncommitted changes", l.Project, CompactPath(l.Dir)))
+			fix = append(fix, fmt.Sprintf("%s (%s) has uncommitted changes. Commit or stash them there.", l.Project, CompactPath(l.Dir)))
 		}
 	}
 	var steps strings.Builder
@@ -1328,16 +1330,69 @@ func (g *Graph) DevCheck(p *Project) error {
 	var pp *pinProblems
 	switch {
 	case errors.As(err, &pp):
-		lines = append(lines, pp.lines...)
+		fix = append(fix, pp.lines...)
 	case err != nil:
 		return err
-	case subject != "":
-		lines = append(lines, "dev push would pin:\n"+strings.TrimRight(steps.String(), "\n"))
 	}
-	if len(lines) == 0 {
+	if len(fix) == 0 && subject == "" {
 		return nil
 	}
-	return fmt.Errorf("%s is in dev mode, and CI would not build what dev mode built:\n  %s\ncommit in the clones, then run: dagbump dev push", p.Name, strings.Join(lines, "\n  "))
+
+	var moved []string
+	for _, l := range s.Links {
+		if picked[l.Project] {
+			moved = append(moved, fmt.Sprintf("%s (%s): %s", l.Project, CompactPath(l.Dir), describeHead(l.Dir)))
+		}
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s is in dev mode, so this push stopped. In dev mode %s builds against your local\n", p.Name, p.Name)
+	b.WriteString("clones through untracked links, but CI builds the versions go.mod and package.json name.\n")
+	b.WriteString("A push now would have CI test different code from what you built.\n")
+	if len(moved) > 0 {
+		b.WriteString("\nLinked clones that moved since dagbump dev on:\n  " + strings.Join(moved, "\n  ") + "\n")
+	}
+	if len(fix) > 0 {
+		b.WriteString("\nFix these first, for dev push and for a release:\n  " + strings.Join(fix, "\n  ") + "\n")
+	}
+	fmt.Fprintf(&b, "\nThen run one of these in %s, whichever matches what you are doing:\n", CompactPath(p.Dir))
+	fmt.Fprintf(&b, "\n  %s needs those commits, and you are pushing work in progress:\n    dagbump dev push\n", p.Name)
+	b.WriteString("    It pins each moved clone (an untagged HEAD as a pseudo-version), commits \"Pin dev deps\",\n    and pushes. The links stay.")
+	if subject != "" {
+		b.WriteString(" It would run:\n      " + strings.ReplaceAll(strings.TrimRight(steps.String(), "\n"), "\n", "\n      "))
+	}
+	b.WriteString("\n\n  You are cutting a release:\n    dagbump dev off --release\n")
+	fmt.Fprintf(&b, "    It removes the links and writes dagbump.plan, seeded with %s and the moved clones that\n", p.Name)
+	b.WriteString("    have unreleased commits, so they release first. A release can't ship a pseudo-version.\n")
+	b.WriteString("    Fill in bump and notes, then run dagbump apply.\n")
+	fmt.Fprintf(&b, "\n  %s doesn't need those commits:\n    dagbump dev off, then git push\n", p.Name)
+	b.WriteString("    It removes only the untracked links. go.mod and package.json keep the released versions\n    they name, and CI builds those.\n")
+	b.WriteString("\ngit push --no-verify skips this guard, and CI then tests different code from what you built.")
+	return errors.New(b.String())
+}
+
+// describeHead says where the clone at dir is: "<sha>, at <tag>", or
+// "<sha>, untagged, N commits past <tag>", or "<sha>, untagged, no tags".
+func describeHead(dir string) string {
+	head, err := git(dir, "rev-parse", "HEAD")
+	if err != nil {
+		return err.Error()
+	}
+	short := head
+	if len(short) > 12 {
+		short = short[:12]
+	}
+	tag, err := git(dir, "describe", "--tags", "--abbrev=0", "HEAD")
+	if err != nil {
+		return short + ", untagged, no tags"
+	}
+	n, _ := git(dir, "rev-list", "--count", tag+"..HEAD")
+	switch n {
+	case "0":
+		return short + ", at " + tag
+	case "1":
+		return short + ", untagged, 1 commit past " + tag
+	}
+	return short + ", untagged, " + n + " commits past " + tag
 }
 
 // DevPush runs DevPin and pushes the repo's branch. The dev links stay.
