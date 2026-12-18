@@ -159,3 +159,13 @@ func TestOverflowCancelsASupersededRun(t *testing.T) {
 		t.Errorf("the old run is %s, want superseded", got.State)
 	}
 }
+
+func TestDevloopsTestWorkflowOptsIn(t *testing.T) {
+	body, err := os.ReadFile("../.github/workflows/test.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !overflowWorkflow("test.yml", string(body)) {
+		t.Error("devloop's test.yml should let devci send runs to GitHub")
+	}
+}
