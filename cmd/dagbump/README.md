@@ -656,6 +656,7 @@ dagbump dev status                      # each link: HEAD, moved, uncommitted, p
 dagbump dev watch                       # run each linked npm package's watch script
 dagbump dev push                        # pin moved clones' pushed HEADs, commit, push
 dagbump dev check                       # what the pre-push hook runs; fails until dev push
+dagbump dev release --agent '<cmd>' --yes  # land the work on main, release up to agni
 dagbump dev off --release               # unlink and write a plan up to agni
 dagbump dev off                         # unlink
 ```
@@ -757,6 +758,20 @@ module, and `plan` adds that module's unit as a release ahead of it. Once it rel
 moved clone that has unreleased commits, kept to the repo and what it depends on (`plan --to`).
 Fill in bump and notes, then run `apply`. `apply` releases from a clean worktree of origin's
 default branch beside the clone the plan was written from, so push or merge the work first.
+
+`dev release` does that without leaving dev mode, and first gets the work onto main. Say agni changed
+goapplib in `goapplib/dev-agni-main`, and `dagbump push` pinned it. `dev release` takes each
+picked clone, dependencies first, and then agni:
+
+- On another branch, such as `dev/agni-main`, it merges origin's default branch in, runs the
+  unit's Go checks with `GOWORK=off`, pushes the branch and fast-forwards origin's default branch
+  to it. If origin moved meanwhile, it merges again, up to three times. A conflict aborts the
+  merge and stops.
+- On the default branch, origin must already have HEAD. That push is yours.
+
+Then it writes `dagbump.plan` kept to agni and what it depends on, from the folders dev mode
+links. `--agent` fills bump and notes, and `--yes` applies the plan. After the apply, each link's
+HEAD becomes the new dev on baseline, so the next `dagbump push` pins only later work.
 
 dagbump's own Go commands run with `GOWORK=off`, so `update`, `release` and the check step
 never build against the links.
