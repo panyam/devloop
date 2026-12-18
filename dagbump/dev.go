@@ -591,6 +591,20 @@ func (g *Graph) DevPin(p *Project, r *Runner, opts DevPinOptions) (string, error
 	if p.Dirty {
 		return "", fmt.Errorf("%s has uncommitted changes; commit them first, so the pin commit holds only the pins", p.Name)
 	}
+	return g.devPin(p, s, r, opts)
+}
+
+// pinProblems lists why DevPin can't pin yet, one line per clone.
+type pinProblems struct {
+	project string
+	lines   []string
+}
+
+func (e *pinProblems) Error() string {
+	return fmt.Sprintf("can't pin %s:\n  %s", e.project, strings.Join(e.lines, "\n  "))
+}
+
+func (g *Graph) devPin(p *Project, s *DevState, r *Runner, opts DevPinOptions) (string, error) {
 	picked, err := s.Picked(opts)
 	if err != nil {
 		return "", fmt.Errorf("%s: %w", p.Name, err)
@@ -627,7 +641,7 @@ func (g *Graph) DevPin(p *Project, r *Runner, opts DevPinOptions) (string, error
 		}
 	}
 	if len(problems) > 0 {
-		return "", fmt.Errorf("can't pin %s:\n  %s", p.Name, strings.Join(problems, "\n  "))
+		return "", &pinProblems{p.Name, problems}
 	}
 	r.Env = g.goEnv()
 
@@ -884,6 +898,49 @@ func (g *Graph) npmUnreleased(n *NpmLinkState, links []*DevLink) string {
 		}
 	}
 	return ""
+}
+
+// DevCheck reports whether a push of the repo at p leaves CI building what
+// dev mode built. It returns nil when the repo is not in dev mode, or when
+// dev push would pin nothing and every linked clone is clean. Otherwise its
+// error lists each linked clone with uncommitted changes, each one DevPin
+// would refuse, and the steps dev push would run. Uncommitted changes in p
+// itself don't count, since a push sends only commits. It changes nothing.
+func (g *Graph) DevCheck(p *Project) error {
+	s, err := ReadDevState(p.Dir)
+	if err != nil || s == nil {
+		return err
+	}
+	picked, err := s.Picked(DevPinOptions{})
+	if err != nil {
+		return err
+	}
+	var lines []string
+	for _, l := range s.Links {
+		if picked[l.Project] {
+			continue
+		}
+		if _, dirty, _, err := DevLinkHealth(l.Dir); err != nil {
+			lines = append(lines, err.Error())
+		} else if dirty {
+			lines = append(lines, fmt.Sprintf("%s (%s) has uncommitted changes", l.Project, CompactPath(l.Dir)))
+		}
+	}
+	var steps strings.Builder
+	subject, err := g.devPin(p, s, &Runner{DryRun: true, Out: &steps}, DevPinOptions{})
+	var pp *pinProblems
+	switch {
+	case errors.As(err, &pp):
+		lines = append(lines, pp.lines...)
+	case err != nil:
+		return err
+	case subject != "":
+		lines = append(lines, "dev push would pin:\n"+strings.TrimRight(steps.String(), "\n"))
+	}
+	if len(lines) == 0 {
+		return nil
+	}
+	return fmt.Errorf("%s is in dev mode, and CI would not build what dev mode built:\n  %s\ncommit in the clones, then run: dagbump dev push", p.Name, strings.Join(lines, "\n  "))
 }
 
 // DevPush runs DevPin and pushes the repo's branch. The dev links stay.

@@ -29,7 +29,7 @@ tracked file changes.
 With no project, dev works on the repo holding the current folder, even when
 that is a worktree other than the manifest's clone.`,
 	}
-	c.AddCommand(devOnCmd(), devOffCmd(), devPushCmd(), devStatusCmd(), devWatchCmd())
+	c.AddCommand(devOnCmd(), devOffCmd(), devPushCmd(), devCheckCmd(), devStatusCmd(), devWatchCmd())
 	return c
 }
 
@@ -248,6 +248,38 @@ commits since its last release. npm links pin only to releases.`,
 func pinFlags(c *cobra.Command, opts *dagbump.DevPinOptions) {
 	c.Flags().StringSliceVar(&opts.Only, "only", nil, "pin only these linked projects, moved or not")
 	c.Flags().BoolVar(&opts.All, "all", false, "pin every linked project")
+}
+
+func devCheckCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "check [project]",
+		Short: "Refuse a push that would leave CI building something other than the dev links",
+		Long: `The pre-push hook runs it, and dev on installs that hook. It passes at once
+when the repo is not in dev mode. In dev mode it fails when dev push would
+still pin a clone, or when a linked clone has uncommitted changes or an
+unpushed HEAD. The message lists the clones and ends with the fix: dagbump
+dev push. git push --no-verify skips the hook.`,
+		Args:          cobra.MaximumNArgs(1),
+		SilenceUsage:  true,
+		SilenceErrors: true,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if len(args) == 0 {
+				cwd, _ := os.Getwd()
+				if s, err := dagbump.ReadDevState(cwd); err == nil && s == nil {
+					return nil
+				}
+			}
+			g, name, err := devGraph(optArg(args))
+			if err == nil {
+				err = g.DevCheck(g.Project(name))
+			}
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "dagbump dev check: %v\n", err)
+				os.Exit(1)
+			}
+			return nil
+		},
+	}
 }
 
 func devStatusCmd() *cobra.Command {
