@@ -5,8 +5,9 @@ Maintained by /checkpoint: one thread per branch, pruned when the branch merges.
 
 ## At a glance
 
-- No open devloop branches. main has #123 (devci merge queue, v0.8.15) and #124
-  (`cmd/ciaffected`), which `make tag-next` tags as v0.8.16 after its main run passes.
+- No open devloop branches. PR 127 (ignore chmod-only watcher events) merged after v0.8.16.
+  `make tag-next` tags it on its main run. #126 stays open for `run_on_init`, unknown keys,
+  `after:` and `ready:`.
 - agni's merge queue is on: `CI_QUEUE=on`, `devci add panyam/agni`, and a `queue` label. Its first
   batch was #2169. PR pushes skip `browser-test`, which runs on `mq/**` batches and main
   (agni#2541). Queue follow-ups: #125 (skip drafts, a batch-only status).
@@ -23,8 +24,8 @@ Maintained by /checkpoint: one thread per branch, pruned when the branch merges.
   tsappkit-dock bump in notations, dirty clones diffpp, excaliframe and
   lilbattle. declaire's plan unit stays `failed` until it's in `GOPRIVATE`.
 - dagbump follow-ups: #79, #81, #82, #83, #84, #90. Older P3: #61, #63, #67, #73, #94.
-- This run: merged PRs 123 and 124; closed #24 and 19 repos' local-ci tickets; dropped the #99
-  and #96 line (both closed).
+- This run: merged PR 127 and folded its chmod bug into #126; dropped the PR 123/124 line
+  (tagged v0.8.16).
 
 ## Across threads
 

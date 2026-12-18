@@ -77,3 +77,14 @@ Changed from sending values to closing the channel to signal events.
 - Non-blocking signal
 - Can be checked multiple times
 - Standard Go pattern for signaling events
+
+## 2026-12-18: Chmod-only Watcher Events
+
+### Decision: Count a Chmod alone only when the file's mtime moved
+
+**Context:**
+- macOS raises Chmod when a watched file is read or run, so a rule that ran a binary it watched restarted about once a second (#126, PR 127)
+- touch also raises Chmod alone, and users touch a file to trigger a rule by hand
+
+**Decision:**
+`Watcher.changedContents` records each file's mtime on every event. A Chmod alone counts when the mtime moved since the last event for that file. A file with no earlier event counts when its mtime is after the watcher started.

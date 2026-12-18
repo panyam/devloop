@@ -71,7 +71,7 @@ The agent package implements a simplified, channel-based architecture where Rule
 **Role**: Per-rule file system monitoring
 
 **Responsibilities**:
-- File system event detection via fsnotify
+- File system event detection via fsnotify, ignoring Chmod events that left the mtime unchanged
 - Glob pattern matching
 - Directory watching based on patterns
 - Event forwarding to RuleRunner
