@@ -538,6 +538,7 @@ func (r *RuleRunner) executeNow(triggerType string, terminate bool) error {
 
 			// Set environment variables
 			cmd.Env = os.Environ() // Inherit parent environment
+			cmd.Env = append(cmd.Env, devGoWorkEnv(r.orchestrator.ProjectRoot())...)
 
 			// Inject captured shell_files env
 			for k, v := range currentEnv {

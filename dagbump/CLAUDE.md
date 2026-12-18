@@ -72,3 +72,6 @@ config change.
 - gh and glab calls go through `Forge` (`forge.go`, `forge_gitlab.go`). Run a new forge CLI call
   with `forgeStep` or `forgeRun`, so a host's `token_cmd` and `GLAB_NO_PROMPT` reach it (issues
   42, 43).
+- Dev mode (`dev.go`) writes only untracked files and `<git-dir>/dagbump-dev.json`, so a new dev
+  step must change no tracked file except through `DevPin`'s commit. A pseudo-version require
+  sets `Edge.Pseudo`, which `Plan` seeds and `Release` refuses (issue 128).

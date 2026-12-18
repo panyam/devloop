@@ -298,6 +298,28 @@ type ApplyOptions struct {
 // then the release. It reloads the graph before each unit, so each one sees
 // the tags the earlier ones pushed, and it saves progress to the plan file
 // after each unit, so a rerun picks up where a failure stopped.
+// usePlanPaths points each project at the clone the plan was written from,
+// when that differs from the manifest's. dagbump dev off --release writes a
+// plan from a worktree, and the plan's heads are that worktree's heads. It
+// returns a note per project it moved.
+func (pf *PlanFile) usePlanPaths(m *Manifest) []string {
+	var notes []string
+	done := map[string]bool{}
+	for _, pu := range pf.Units {
+		project, _, _ := strings.Cut(pu.Unit, "/")
+		spec := m.Find(project)
+		if done[project] || spec == nil || pu.Path == "" {
+			continue
+		}
+		done[project] = true
+		if ExpandPath(pu.Path) != ExpandPath(spec.Path) {
+			notes = append(notes, fmt.Sprintf("%s: using %s, the clone the plan was written from, not the manifest's %s", project, pu.Path, spec.Path))
+			spec.Path = pu.Path
+		}
+	}
+	return notes
+}
+
 func Apply(m *Manifest, pf *PlanFile, opts ApplyOptions) error {
 	if problems := pf.Resolve(false); len(problems) > 0 {
 		return fmt.Errorf("the plan is not ready:\n  %s", strings.Join(problems, "\n  "))
@@ -312,6 +334,9 @@ func Apply(m *Manifest, pf *PlanFile, opts ApplyOptions) error {
 			return nil
 		}
 		return pf.Save("")
+	}
+	for _, note := range pf.usePlanPaths(m) {
+		fmt.Fprintf(opts.Out, "# %s\n", note)
 	}
 	if err := checkPlanNpmLogin(m, pf, opts); err != nil {
 		return err

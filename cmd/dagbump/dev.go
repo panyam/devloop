@@ -1,0 +1,386 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"os/signal"
+	"strings"
+	"sync"
+	"syscall"
+
+	"github.com/panyam/devloop/dagbump"
+	"github.com/spf13/cobra"
+)
+
+func devCmd() *cobra.Command {
+	c := &cobra.Command{
+		Use:   "dev",
+		Short: "Build a repo against local clones of the projects below it",
+		Long: `dev on points a repo at the local clone of every manifest project below it, so
+a change in a dependency shows up without a release. Go links go in an
+untracked go.work, or dev.go.work when the repo tracks its own go.work. npm
+links replace the installed node_modules entries with links to the clones. No
+tracked file changes.
+
+With no project, dev works on the repo holding the current folder, even when
+that is a worktree other than the manifest's clone.`,
+	}
+	c.AddCommand(devOnCmd(), devOffCmd(), devPushCmd(), devStatusCmd(), devWatchCmd())
+	return c
+}
+
+// devGraph loads the graph with the target project read from the repo
+// holding the current folder when name is empty. A worktree of a manifest
+// project stands in for the manifest's clone.
+func devGraph(name string) (*dagbump.Graph, string, error) {
+	return devGraphWith(name, dagbump.BuildGraph)
+}
+
+func devGraphWith(name string, build func(*dagbump.Manifest) (*dagbump.Graph, error)) (*dagbump.Graph, string, error) {
+	m, err := loadManifest(true)
+	if err != nil {
+		return nil, "", err
+	}
+	if name != "" {
+		g, err := build(m)
+		return g, name, err
+	}
+	cwd, _ := os.Getwd()
+	spec, err := dagbump.NewSpec(cwd, "")
+	if err != nil {
+		return nil, "", fmt.Errorf("not in a git repo; name a project")
+	}
+	found := m.Find(dagbump.ExpandPath(spec.Path))
+	if found == nil && spec.Remote != "" {
+		for _, s := range m.Projects {
+			if s.Remote == spec.Remote {
+				found = s
+				s.Path = spec.Path
+			}
+		}
+	}
+	if found == nil {
+		return nil, "", fmt.Errorf("%s is not in the manifest; run dagbump add %s", spec.Path, spec.Path)
+	}
+	g, err := build(m)
+	return g, found.Name, err
+}
+
+func devOnCmd() *cobra.Command {
+	var to []string
+	var dryRun bool
+	c := &cobra.Command{
+		Use:   "on [project]",
+		Short: "Link a repo to local clones of every manifest project below it",
+		Long: `Run again to refresh the links, for example after pnpm install replaced the
+node_modules entries. --to name=folder links one project to another clone,
+such as a feature worktree.`,
+		Args: cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			g, name, err := devGraph(optArg(args))
+			if err != nil {
+				return err
+			}
+			over := map[string]string{}
+			for _, t := range to {
+				k, v, ok := strings.Cut(t, "=")
+				if !ok {
+					return fmt.Errorf("--to %s: want name=folder", t)
+				}
+				over[k] = v
+			}
+			plan, err := g.DevLinks(name, over)
+			if err != nil {
+				return err
+			}
+			fmt.Printf("dev on %s\n", name)
+			s, err := plan.Apply(&dagbump.Runner{DryRun: dryRun, Out: os.Stdout})
+			if err != nil {
+				return err
+			}
+			for _, w := range plan.Warnings {
+				fmt.Printf("  ! %s\n", w)
+			}
+			fmt.Printf("linked %d project(s)\n", len(s.Links))
+			if plan.WorkFile == "dev.go.work" {
+				fmt.Printf("%s tracks go.work, so Go sees the links only with:\n  export GOWORK=%s/dev.go.work\n", name, plan.Project.Dir)
+			}
+			if len(plan.Npm) > 0 {
+				fmt.Println("npm links serve each clone's built output; dagbump dev watch rebuilds it on change")
+			}
+			return nil
+		},
+	}
+	c.Flags().StringSliceVar(&to, "to", nil, "link a project to another clone: name=folder")
+	c.Flags().BoolVar(&dryRun, "dry-run", false, "print the links only")
+	return c
+}
+
+func devOffCmd() *cobra.Command {
+	var dryRun, pin, release bool
+	var pinOpts dagbump.DevPinOptions
+	c := &cobra.Command{
+		Use:   "off [project]",
+		Short: "Remove a repo's dev links",
+		Long: `--pin first pins Go requires to the linked clones' pushed HEADs and commits
+the pins, as dev push does without the push.
+
+--release writes dagbump.plan after unlinking. Its seeds are the repo and the
+picked clones with unreleased commits, and it keeps only the units the repo
+depends on, as plan --to does. Fill in bump and notes, then run dagbump apply.
+apply works in the clones the plan was written from, so a worktree stays the
+target.
+
+--only and --all pick the clones as they do for dev push.`,
+		Args: cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if pin && release {
+				return fmt.Errorf("pick one of --pin and --release")
+			}
+			build := dagbump.BuildGraph
+			if release {
+				build = dagbump.BuildGraphFetched
+			}
+			g, name, err := devGraphWith(optArg(args), build)
+			if err != nil {
+				return err
+			}
+			p := g.Project(name)
+			r := &dagbump.Runner{DryRun: dryRun, Out: os.Stdout}
+			var seeds []*dagbump.Unit
+			if release {
+				if seeds, err = g.DevReleaseSeeds(p, pinOpts); err != nil {
+					return err
+				}
+			}
+			if pin {
+				fmt.Printf("pin %s\n", name)
+				if _, err := g.DevPin(p, r, pinOpts); err != nil {
+					return err
+				}
+			}
+			fmt.Printf("dev off %s\n", name)
+			s, err := dagbump.DevOff(p.Dir, r)
+			if err != nil {
+				return err
+			}
+			if s == nil {
+				fmt.Println("not in dev mode")
+			}
+			if !release {
+				return nil
+			}
+			plan, err := g.Plan(dagbump.PlanOptions{Seeds: seeds, Target: p.Units})
+			if err != nil {
+				return err
+			}
+			pf, err := g.NewPlanFile(plan, []string{name}, false)
+			if err != nil {
+				return err
+			}
+			path := dagbump.PlanPath("")
+			if dryRun {
+				fmt.Printf("would write %s: %d unit(s)\n", path, len(pf.Units))
+				return nil
+			}
+			if err := pf.Save(path); err != nil {
+				return err
+			}
+			fmt.Printf("wrote %s: %d unit(s), %d need bump and notes; fill them in, then run dagbump apply\n", path, len(pf.Units), pf.Unfilled())
+			return nil
+		},
+	}
+	c.Flags().BoolVar(&dryRun, "dry-run", false, "print the steps only")
+	c.Flags().BoolVar(&release, "release", false, "write a plan that releases the picked clones up to this repo")
+	c.Flags().BoolVar(&pin, "pin", false, "pin Go requires to the linked clones' HEADs first")
+	pinFlags(c, &pinOpts)
+	return c
+}
+
+func devPushCmd() *cobra.Command {
+	var dryRun bool
+	var opts dagbump.DevPinOptions
+	c := &cobra.Command{
+		Use:   "push [project]",
+		Short: "Pin Go requires to the linked clones' pushed HEADs, commit, and push",
+		Long: `It pins the clones whose HEAD moved since dev on, which are the ones changed
+for this work. --only names the clones to pin, and --all pins every link.
+
+Each Go require on a picked module moves to that clone's HEAD with go get: a
+HEAD at a tag pins to the tag, and an untagged HEAD to a pseudo-version, which
+plan and release treat as needing a release first. The commit is "Pin dev
+deps". The dev links stay, so CI builds the pins while you keep building the
+clones.
+
+When one picked clone requires another, dev push pins the requiring clone
+first, in its own repo, with its own "Pin dev deps" commit and a push. Its
+users then pin to that new HEAD.
+
+It refuses when the repo has uncommitted changes, when a linked clone has
+uncommitted changes or an unpushed HEAD, and when a linked npm package has
+commits since its last release. npm links pin only to releases.`,
+		Args: cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			g, name, err := devGraph(optArg(args))
+			if err != nil {
+				return err
+			}
+			fmt.Printf("dev push %s\n", name)
+			subject, err := g.DevPush(g.Project(name), &dagbump.Runner{DryRun: dryRun, Out: os.Stdout}, opts)
+			if err != nil {
+				return err
+			}
+			if subject != "" {
+				fmt.Printf("done: %s\n", subject)
+			}
+			return nil
+		},
+	}
+	c.Flags().BoolVar(&dryRun, "dry-run", false, "print the steps only")
+	pinFlags(c, &opts)
+	return c
+}
+
+func pinFlags(c *cobra.Command, opts *dagbump.DevPinOptions) {
+	c.Flags().StringSliceVar(&opts.Only, "only", nil, "pin only these linked projects, moved or not")
+	c.Flags().BoolVar(&opts.All, "all", false, "pin every linked project")
+}
+
+func devStatusCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "status [project]",
+		Short: "Show a repo's dev links and whether each clone is clean and pushed",
+		Args:  cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			g, name, err := devGraph(optArg(args))
+			if err != nil {
+				return err
+			}
+			p := g.Project(name)
+			s, err := dagbump.ReadDevState(p.Dir)
+			if err != nil {
+				return err
+			}
+			if s == nil {
+				fmt.Printf("%s: not in dev mode\n", name)
+				return nil
+			}
+			if jsonOut {
+				return printJSON(s)
+			}
+			fmt.Printf("%s: dev mode, %s\n", name, dash(s.WorkFile))
+			return printDevLinks(s)
+		},
+	}
+}
+
+func printDevLinks(s *dagbump.DevState) error {
+	w := table()
+	fmt.Fprintln(w, "PROJECT\tCLONE\tHEAD\tSTATE")
+	for _, l := range s.Links {
+		head, dirty, pushed, err := dagbump.DevLinkHealth(l.Dir)
+		if err != nil {
+			return err
+		}
+		var state []string
+		if l.Head != "" && head != l.Head {
+			state = append(state, "moved since dev on")
+		}
+		if dirty {
+			state = append(state, "uncommitted changes")
+		}
+		if !pushed {
+			state = append(state, "HEAD not pushed")
+		}
+		if len(state) == 0 {
+			state = append(state, "clean, pushed")
+		}
+		if len(head) > 12 {
+			head = head[:12]
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", l.Project, dagbump.CompactPath(l.Dir), head, strings.Join(state, ", "))
+	}
+	for _, n := range s.Npm {
+		fmt.Fprintf(w, "%s\t%s\tnpm\tlinked\n", n.Package, dagbump.CompactPath(n.Target))
+	}
+	return w.Flush()
+}
+
+func devWatchCmd() *cobra.Command {
+	var dryRun bool
+	c := &cobra.Command{
+		Use:   "watch [project]",
+		Short: "Run each linked npm package's watch script until stopped",
+		Long: `A linked npm package serves the clone's built output, so the repo sees an edit
+only after the clone rebuilds. watch runs the first of each linked package's
+watch, dev and build:watch scripts, with each line prefixed by the package
+name, until Ctrl-C or SIGTERM. A devloop rule can run it:
+
+  - name: npm-links
+    commands: ["dagbump dev watch"]`,
+		Args: cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			g, name, err := devGraph(optArg(args))
+			if err != nil {
+				return err
+			}
+			cmds, none, err := g.DevWatch(g.Project(name))
+			if err != nil {
+				return err
+			}
+			for _, n := range none {
+				fmt.Printf("! %s has no watch, dev or build:watch script\n", n)
+			}
+			if len(cmds) == 0 {
+				return fmt.Errorf("no linked npm package to watch")
+			}
+			for _, w := range cmds {
+				fmt.Printf("(%s) $ %s\n", dagbump.CompactPath(w.Dir), w.Command)
+			}
+			if dryRun {
+				return nil
+			}
+			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+			var wg sync.WaitGroup
+			errs := make(chan error, len(cmds))
+			for _, w := range cmds {
+				wg.Add(1)
+				go func(w dagbump.WatchCmd) {
+					defer wg.Done()
+					if err := runPrefixed(ctx, w); err != nil && ctx.Err() == nil {
+						errs <- fmt.Errorf("%s: %w", w.Package, err)
+					}
+				}(w)
+			}
+			wg.Wait()
+			close(errs)
+			return <-errs
+		},
+	}
+	c.Flags().BoolVar(&dryRun, "dry-run", false, "print the commands only")
+	return c
+}
+
+// runPrefixed runs a watch command, prefixing each output line with the
+// package name.
+func runPrefixed(ctx context.Context, w dagbump.WatchCmd) error {
+	cmd := exec.CommandContext(ctx, "sh", "-c", w.Command)
+	cmd.Dir = w.Dir
+	ownGroup(cmd)
+	pr, pw := io.Pipe()
+	cmd.Stdout, cmd.Stderr = pw, pw
+	go func() {
+		sc := bufio.NewScanner(pr)
+		for sc.Scan() {
+			fmt.Printf("[%s] %s\n", w.Package, sc.Text())
+		}
+	}()
+	err := cmd.Run()
+	pw.Close()
+	return err
+}

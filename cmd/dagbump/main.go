@@ -52,7 +52,7 @@ Typical flow:
 	root.PersistentFlags().StringVar(&manifestPath, "manifest", dagbump.DefaultManifestPath(), "manifest file ($DAGBUMP_MANIFEST)")
 	root.PersistentFlags().BoolVar(&jsonOut, "json", false, "print JSON")
 	root.AddCommand(manifestCmd(), discoverCmd(), addCmd(), removeCmd(), linkCmd(), unlinkCmd(), initCmd(),
-		listCmd(), statusCmd(), graphCmd(), planCmd(), notesCmd(), applyCmd(), contextCmd(), updateCmd(), releaseCmd(), publishCmd())
+		listCmd(), statusCmd(), graphCmd(), planCmd(), notesCmd(), applyCmd(), contextCmd(), updateCmd(), releaseCmd(), publishCmd(), devCmd())
 	if err := root.Execute(); err != nil {
 		os.Exit(1)
 	}
@@ -630,7 +630,7 @@ type planNodeView struct {
 
 func planCmd() *cobra.Command {
 	var changed, write, vuln bool
-	var exclude, notScanned []string
+	var exclude, notScanned, to []string
 	var out, carry, severity string
 	c := &cobra.Command{
 		Use:   "plan [projects or units...]",
@@ -674,6 +674,13 @@ dependency update. A plan carried from a --vuln plan scans again.`,
 					return err
 				}
 				opts.Seeds = append(opts.Seeds, us...)
+			}
+			for _, a := range to {
+				us, err := g.SeedsFor(a)
+				if err != nil {
+					return err
+				}
+				opts.Target = append(opts.Target, us...)
 			}
 			var old *dagbump.PlanFile
 			if carry != "" {
@@ -774,6 +781,7 @@ dependency update. A plan carried from a --vuln plan scans again.`,
 	}
 	c.Flags().BoolVar(&changed, "changed", false, "seed with every lib that has unreleased commits or lagging deps")
 	c.Flags().StringSliceVar(&exclude, "exclude", nil, "leave these projects or units (and what only they pull in) out")
+	c.Flags().StringSliceVar(&to, "to", nil, "keep only these projects or units and what they depend on, leaving other dependents out")
 	c.Flags().BoolVar(&write, "write", false, "save the plan file for notes and apply")
 	c.Flags().StringVar(&out, "out", "", "plan file path (default ./dagbump.plan)")
 	c.Flags().StringVar(&carry, "carry", "", "keep bump, notes and skip from this earlier plan file where its units have not moved on")

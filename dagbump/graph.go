@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 
+	"golang.org/x/mod/module"
 	"golang.org/x/mod/semver"
 )
 
@@ -31,6 +32,10 @@ type Edge struct {
 	// ReplaceVersion is set when that replace names a version on its left
 	// side, so it only applies while the requirement stays at that version.
 	ReplaceVersion string
+	// Pseudo is set when a Go requirement is a pseudo-version, such as a
+	// pin to an untagged commit by dagbump dev push. To must release
+	// before From can.
+	Pseudo bool
 }
 
 // ResolvesLocally reports whether a local replace still covers the edge once
@@ -141,6 +146,7 @@ func NewGraph(m *Manifest, projects []*Project) (*Graph, error) {
 						ReplaceVersion: mod.ReplaceVersions[req],
 					}
 					e.Lagging = e.Latest != "" && semver.Compare(e.Latest, e.Required) > 0
+					e.Pseudo = module.IsPseudoVersion(e.Required)
 					if e.LocalReplace != "" && e.Propagates && o.u.Project != p {
 						if e.ReplaceVersion != "" {
 							if pinned[o.u.Project.Name] == nil {
@@ -449,6 +455,10 @@ type PlanOptions struct {
 	Hold map[string]bool
 	// Security seeds each named unit with findings it can fix (plan --vuln).
 	Security map[string][]Finding
+	// Target keeps only the targets and the units below them, so a plan
+	// from a dependency stops at the repo being released (plan --to). Other
+	// dependents of the seeds are left lagging.
+	Target []*Unit
 }
 
 // SeedsFor resolves a name to units: a unit name gives that unit, a project
@@ -490,6 +500,13 @@ func (g *Graph) Plan(opts PlanOptions) (*Plan, error) {
 	for _, u := range opts.Seeds {
 		addSeed(u)
 	}
+	for i := 0; i < len(queue); i++ {
+		for _, e := range g.Deps[queue[i]] {
+			if e.Pseudo {
+				addSeed(e.To)
+			}
+		}
+	}
 	for _, name := range sortedKeys(opts.Security) {
 		if u, ok := g.byName[name]; ok {
 			addSeed(u)
@@ -516,6 +533,27 @@ func (g *Graph) Plan(opts PlanOptions) (*Plan, error) {
 		}
 	}
 
+	if len(opts.Target) > 0 {
+		below := map[*Unit]bool{}
+		queue := append([]*Unit{}, opts.Target...)
+		for len(queue) > 0 {
+			u := queue[0]
+			queue = queue[1:]
+			if below[u] {
+				continue
+			}
+			below[u] = true
+			for _, e := range g.Deps[u] {
+				queue = append(queue, e.To)
+			}
+		}
+		for u := range set {
+			if !below[u] {
+				delete(set, u)
+				delete(seed, u)
+			}
+		}
+	}
 	waves, err := g.Waves(set)
 	if err != nil {
 		return nil, err

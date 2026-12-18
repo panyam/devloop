@@ -428,7 +428,7 @@ module of the unit that requires it. The unit's other modules keep their version
 | `list [--pretty] [--html f] [--svg f] [--open]` | Version, unreleased commits, lagging deps and warnings per project. `--pretty` draws a boxed table and wraps the notes inside their cell. `--html` writes a self-contained page with the DAG in waves and a sortable table. Hover a unit to trace its deps, click it for its commits and lagging deps. `--svg` writes the graph alone. devci serves the same page, with each repo's CI, at `/tree` (package `dagbump/graphview`) |
 | `graph [--dot]` | The whole DAG in release waves |
 | `status [--markdown] [--fetch] [--post owner/repo[#N]]` | What needs attention: libraries with unreleased commits, units lagging a dependency, clone warnings (including clones behind origin), and what `plan --changed` would release. `--markdown` prints it for a GitHub issue. `--fetch` fetches every clone first. `--post` writes the report to an issue; see [Status report](#status-report) |
-| `plan <seeds> \| --changed \| --vuln [--exclude x] [--write] [--carry old]` | The seeds plus everything downstream, in waves, with an action each. A project name seeds all its units. `--write` saves `dagbump.plan` |
+| `plan <seeds> \| --changed \| --vuln [--exclude x] [--to y] [--write] [--carry old]` | The seeds plus everything downstream, in waves, with an action each. A project name seeds all its units. `--to agni` keeps only agni and what it depends on. `--write` saves `dagbump.plan` |
 | `notes [plan] --agent cmd` | Fill bump and notes in the plan file through an agent |
 | `apply [plan] [--dry-run \| --yes] [--proxy-wait 10m] [--check-level test\|build] [--max-releases N] [--ignore-window] [--otp code]` | Check the plan file, then run it wave by wave |
 | `context <name>` | Commits, merges, diffstat and pending updates since the last tag, for writing notes |
@@ -437,6 +437,7 @@ module of the unit that requires it. The unit's other modules keep their version
 | `release [name] --resume [--version vX]` | Finish a release whose tags are already on origin. See [Release steps](#release-steps) |
 | `release [name] --next-patch [--no-github-release]` | Tag the next patch, or exit 0 when nothing is unreleased. `--no-github-release` pushes the tags without a forge release. See [Staged releases](#staged-releases) |
 | `publish [name] [--tag vX]` | Create the forge release for a tag that `--no-github-release` pushed |
+| `dev on\|off\|push\|status\|watch [name]` | Build a repo against local clones of its dependencies. See [Dev mode](#dev-mode) |
 
 Every command takes `--json`, and `update`, `release` and `publish` take `--dry-run`. `init`,
 `context`, `update`, `release` and `publish` default to the repo holding the current folder, so a
@@ -607,6 +608,65 @@ versions it pins; a cascade catches dependents up separately.
    does, so a tag that already has a release is left alone.
 
 `publish` honours release windows and freezes as `release` does.
+
+## Dev mode
+
+Say you change goapplib for agni. Without dev mode, goapplib needs a tag and a release, and
+agni needs its require bumped, before agni can build the change. Dev mode points agni at the
+local clones instead.
+
+```bash
+cd ~/projects/Agni/main
+dagbump dev on                          # link every manifest project below agni
+dagbump dev on --to goapplib=../gal-x   # link goapplib to a feature worktree instead
+dagbump dev status                      # each link: HEAD, moved, uncommitted, pushed
+dagbump dev watch                       # run each linked npm package's watch script
+dagbump dev push                        # pin moved clones' pushed HEADs, commit, push
+dagbump dev off --release               # unlink and write a plan up to agni
+dagbump dev off                         # unlink
+```
+
+`dev on` links every manifest project below the repo, not only its direct dependencies. A
+local clone can require newer shared dependencies than the repo pins, and Go then lifts them
+for the whole build. Linking one clone alone can then break the build. No tracked file changes:
+
+- Go links are `replace` lines in an untracked `go.work`, listed in `.git/info/exclude`. When
+  the repo tracks its own `go.work`, `dev on` writes `dev.go.work` beside it, with the tracked
+  `use` lines. Go reads it only with `GOWORK` set to its path, and `dev on` prints the `export`
+  line. devloop sets `GOWORK` for its rule commands when it finds `dev.go.work` between the
+  project root and the git root.
+- npm links replace the installed `node_modules` entries with links to the clones. A linked
+  package serves the clone's built output. `dev watch` runs each linked package's `watch`,
+  `dev` or `build:watch` script until stopped, and a devloop rule can run it. `pnpm install`
+  puts the entries back, and `dev on` again relinks them.
+- Node resolves a linked package's imports from the clone's real folder. Say agni and the
+  goapplib clone both install solid-js. The page then loads two copies, and `dev on` warns.
+  Have the bundler dedupe it, such as Vite's `resolve.dedupe`.
+- `dev on` saves what it did, and each clone's HEAD, in the git folder (`dagbump-dev.json`),
+  so each worktree has its own dev mode. `dev off` undoes it and leaves the exclude lines,
+  since worktrees share them.
+
+`dev push` makes the pushed branch build in CI without the links. It pins the Go requires on
+each clone whose HEAD moved since `dev on` to that HEAD with `go get`, tidies, commits
+`Pin dev deps`, and pushes. A HEAD at a tag pins to the tag, and an untagged HEAD pins to a
+pseudo-version. `--only goapplib` pins only the clones it lists, and `--all` pins every link. It refuses
+when the repo or a picked clone has uncommitted changes, or when a picked clone's HEAD is on no
+remote branch. npm links pin only to releases, so it refuses a picked npm package with commits
+since its last release. `dev off --pin` pins without pushing, then unlinks.
+
+When one picked clone requires another, `dev push` pins the requiring clone first. Say
+goapplib's change needs an unreleased servicekit change. `dev push` commits `Pin dev deps` in
+goapplib, pinning servicekit, and pushes goapplib. Then agni pins goapplib's new HEAD.
+
+`release` refuses a unit that requires a pseudo-version of a manifest module, and `plan` adds
+that module's unit as a release ahead of it. Once it releases, the require lags the tag and
+`apply` updates it. `dev off --release` writes `dagbump.plan` seeded with the repo and each
+moved clone that has unreleased commits, kept to the repo and what it depends on (`plan --to`).
+Fill in bump and notes, then run `apply`. `apply` works in the clones the plan was written
+from, so a plan written in a worktree updates and releases that worktree.
+
+dagbump's own Go commands run with `GOWORK=off`, so `update`, `release` and the check step
+never build against the links.
 
 ## PR mode
 
