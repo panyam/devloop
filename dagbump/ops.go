@@ -1286,7 +1286,7 @@ func (g *Graph) publishSteps(u *Unit, r *Runner, rp *ReleasePlan, notes string, 
 	}
 	// 9. wait for the proxy, then the GitHub release, so tag CI that runs
 	// on release: published finds every module served.
-	waitErr := waitProxy(proxyMods(rp.Modules, v), r, opts.ProxyWait)
+	waitErr := waitProxyFor(p, proxyMods(rp.Modules, v), r, opts.ProxyWait)
 	if opts.NoForgeRelease {
 		r.Note("no %s release for %s (--no-github-release); dagbump publish creates it", forgeFor(p).Name(), rp.Tags[0])
 		return waitErr
@@ -1461,7 +1461,7 @@ func (g *Graph) releaseMake(u *Unit, r *Runner, v, notes string, opts ReleaseOpt
 			tagged = append(tagged, m)
 		}
 	}
-	waitErr := waitProxy(proxyMods(tagged, v), r, opts.ProxyWait)
+	waitErr := waitProxyFor(p, proxyMods(tagged, v), r, opts.ProxyWait)
 	if opts.NoForgeRelease {
 		r.Note("no %s release for %s (--no-github-release); dagbump publish creates it", forgeFor(p).Name(), v)
 		return rp, waitErr

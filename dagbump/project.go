@@ -750,8 +750,17 @@ func (p *Project) detachedAs() string {
 	if err != nil {
 		return ""
 	}
-	if remote, err := git(p.Dir, "rev-parse", "refs/remotes/origin/"+b); err != nil || remote != head {
+	remote, err := git(p.Dir, "rev-parse", "refs/remotes/origin/"+b)
+	if err != nil {
 		return ""
 	}
-	return b
+	if remote == head {
+		return b
+	}
+	if p.Spec.DetachedAhead {
+		if _, err := git(p.Dir, "merge-base", "--is-ancestor", remote, head); err == nil {
+			return b
+		}
+	}
+	return ""
 }

@@ -17,6 +17,27 @@ var (
 	proxyMaxInterval  = time.Minute
 )
 
+// waitProxyFor is waitProxy for the modules of p, which it skips when p's
+// forge calls the repo private: a public proxy never serves it, so the wait
+// would only time out (declaire, issue 143). Unless the user's GOPRIVATE or
+// GONOPROXY covers the modules, it warns, since dependents' go get then
+// asks the proxy and fails too.
+func waitProxyFor(p *Project, mods []string, r *Runner, wait time.Duration) error {
+	if wait <= 0 || len(mods) == 0 || r.DryRun {
+		return waitProxy(mods, r, wait)
+	}
+	if private, err := forgeFor(p).Private(p); err != nil || !private {
+		return waitProxy(mods, r, wait)
+	}
+	path, _, _ := strings.Cut(mods[0], "@")
+	if env, err := run(os.TempDir(), nil, "go", "env", "GONOPROXY", "GOPRIVATE"); err == nil &&
+		module.MatchPrefixPatterns(strings.ReplaceAll(env, "\n", ","), path) {
+		return nil
+	}
+	r.Note("warning: %s is private, so the Go proxy can't serve it; skipping the proxy wait. Add %s to GOPRIVATE, or a dependent's go get asks the proxy and fails", p.Name, path)
+	return nil
+}
+
 // waitProxy asks the user's Go module proxy for each module@version in turn
 // and moves to the next only once the proxy serves the current one's .info
 // file. A dependent's CI that fetches a fresh tag before the proxy has seen

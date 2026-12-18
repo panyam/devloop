@@ -133,6 +133,7 @@ func TestApplyRefusesChangedPreset(t *testing.T) {
 	preset := filepath.Join(t.TempDir(), "preset.yaml")
 	must(t, os.WriteFile(preset, []byte("notes: {changelog: none}\n"), 0o644))
 	commitFile(t, base, RepoConfigFile, "extends: ["+preset+"]\n")
+	sh(t, base, "git push -q origin main")
 	pf, path := writePlan(t, m, "base")
 	if pu := pf.Units[0]; len(pu.Presets) != 1 || pu.Presets[preset] == "" {
 		t.Fatalf("base presets in the plan = %v", pu.Presets)

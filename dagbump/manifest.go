@@ -64,6 +64,10 @@ type ProjectSpec struct {
 	// DetachedAs lets a clone whose HEAD is detached at origin/<DetachedAs> count as on that
 	// branch, as in a CI runner's worktree. release --branch sets it; the manifest never does.
 	DetachedAs string `yaml:"-"`
+	// DetachedAhead also counts a detached HEAD whose history holds
+	// origin/<DetachedAs>, such as apply's clean worktree after its update
+	// and release commits. apply sets it; the manifest never does.
+	DetachedAhead bool `yaml:"-"`
 }
 
 // ToolsConfig picks the tool per ecosystem. In the manifest it is the

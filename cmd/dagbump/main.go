@@ -919,7 +919,7 @@ func prFlags(c *cobra.Command) func() *dagbump.PROptions {
 func applyCmd() *cobra.Command {
 	var maxReleases int
 	var otp string
-	var ignoreWindow bool
+	var ignoreWindow, inPlace bool
 	var dryRun, yes, allowEmpty bool
 	var wait, proxyWait time.Duration
 	var checkLevel string
@@ -931,6 +931,18 @@ func applyCmd() *cobra.Command {
 unit in order: refuses if its repo moved since the plan, moves its deps to the
 latest tags, and releases it with the plan's version and notes. Progress goes
 back into the plan file after each unit, so a rerun resumes after a failure.
+
+Each unit runs in a worktree of origin's default branch beside the clone, such
+as agni/dagbump-apply, so the clone's dev mode and uncommitted files don't
+reach the release. The plan's head has to be on origin. After a
+unit releases, apply removes the worktree and fast-forwards a clean clone on
+its default branch. A failed unit keeps its worktree, and a rerun goes on
+there: one that tagged but couldn't push pushes, then finishes. --in-place
+runs in the clone instead.
+
+A failed unit holds back only the units that wait on it. The others still
+run, and apply lists every failure at the end. A release whose repo the forge
+calls private skips the Go proxy wait.
 
 Without --dry-run or --yes it only checks the plan and prints the releases.`,
 		Args: cobra.MaximumNArgs(1),
@@ -970,12 +982,13 @@ Without --dry-run or --yes it only checks the plan and prints the releases.`,
 				return err
 			}
 			return dagbump.Apply(m, pf, dagbump.ApplyOptions{DryRun: dryRun, Wait: wait, ProxyWait: proxyWait, CheckLevel: checkLevel, PR: pr(), Out: os.Stdout,
-				MaxReleases: maxReleases, IgnoreWindow: ignoreWindow, OTP: otp})
+				MaxReleases: maxReleases, IgnoreWindow: ignoreWindow, OTP: otp, InPlace: inPlace})
 		},
 	}
 	c.Flags().StringVar(&otp, "otp", "", "npm one-time code for each npm publish; it expires in about 30s, so set npm_otp_cmd in the manifest for a long run")
 	c.Flags().IntVar(&maxReleases, "max-releases", 0, "stop before the next release once this many units released (0: no limit); a rerun goes on")
 	c.Flags().BoolVar(&ignoreWindow, "ignore-window", false, "run outside the manifest's release_windows (a freeze still holds)")
+	c.Flags().BoolVar(&inPlace, "in-place", false, "run each unit in its clone, not a clean worktree of origin's default branch")
 	c.Flags().BoolVar(&dryRun, "dry-run", false, "print every step, change nothing")
 	c.Flags().BoolVar(&yes, "yes", false, "run it: tags, pushes and publishes")
 	c.Flags().BoolVar(&allowEmpty, "allow-empty-notes", false, "release units whose notes are empty")

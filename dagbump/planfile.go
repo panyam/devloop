@@ -292,6 +292,9 @@ type ApplyOptions struct {
 	Now func() time.Time
 	// OTP is passed to each release; see ReleaseOptions.
 	OTP string
+	// InPlace runs each unit in the clone itself, as before issue 143,
+	// rather than in a clean worktree of origin's default branch beside it.
+	InPlace bool
 }
 
 // Apply runs the plan file unit by unit in wave order: dependency updates,
@@ -341,8 +344,21 @@ func Apply(m *Manifest, pf *PlanFile, opts ApplyOptions) error {
 	if err := checkPlanNpmLogin(m, pf, opts); err != nil {
 		return err
 	}
+	// failed holds each unit that failed or waits on one, with the unit that
+	// failed. A failure stops only the units that wait on it.
+	failed := map[string]string{}
+	var failures []error
 	for _, pu := range pf.Units {
 		if pu.Skip || pu.Status == "done" || pu.Action == "none" {
+			continue
+		}
+		if cause := blockedBy(pu, failed); cause != "" {
+			failed[pu.Unit] = cause
+			pu.Error = "waits for " + cause + ", which failed"
+			fmt.Fprintf(opts.Out, "\n== wave %d: skip %s: it %s\n", pu.Wave, pu.Unit, pu.Error)
+			if err := save(); err != nil {
+				return err
+			}
 			continue
 		}
 		if pu.Action == "release" && opts.MaxReleases > 0 && released >= opts.MaxReleases {
@@ -363,7 +379,10 @@ func Apply(m *Manifest, pf *PlanFile, opts ApplyOptions) error {
 			if serr := save(); serr != nil {
 				return errors.Join(err, serr)
 			}
-			return fmt.Errorf("%s: %w", pu.Unit, err)
+			failed[pu.Unit] = pu.Unit
+			failures = append(failures, fmt.Errorf("%s: %w", pu.Unit, err))
+			fmt.Fprintf(opts.Out, "  # %s failed; going on with the units that don't wait on it\n", pu.Unit)
+			continue
 		}
 		pu.Error = ""
 		if err := save(); err != nil {
@@ -376,10 +395,81 @@ func Apply(m *Manifest, pf *PlanFile, opts ApplyOptions) error {
 	if opts.DryRun {
 		fmt.Fprintln(opts.Out, "\n# dry run: later waves show their updates against today's tags, since nothing upstream was released")
 	}
+	return applyFailures(failures, failed)
+}
+
+// blockedBy names the failed unit pu waits on, directly or through another
+// blocked unit, or returns "".
+func blockedBy(pu *PlanUnit, failed map[string]string) string {
+	for _, w := range pu.WaitsFor {
+		if cause, ok := failed[w]; ok {
+			return cause
+		}
+	}
+	return ""
+}
+
+// applyFailures reports every unit that failed, and how many units each
+// failure held back, as one error.
+func applyFailures(failures []error, failed map[string]string) error {
+	if len(failures) == 0 {
+		return nil
+	}
+	held := map[string]int{}
+	for unit, cause := range failed {
+		if unit != cause {
+			held[cause]++
+		}
+	}
+	var lines []string
+	for _, err := range failures {
+		line := err.Error()
+		unit, _, _ := strings.Cut(line, ":")
+		if n := held[unit]; n > 0 {
+			line += fmt.Sprintf(" (held back %s)", plural(n, "unit", "units"))
+		}
+		lines = append(lines, line)
+	}
+	if len(lines) == 1 {
+		return errors.New(lines[0])
+	}
+	return fmt.Errorf("%d units failed:\n  %s", len(lines), strings.Join(lines, "\n  "))
+}
+
+// applyUnit runs the unit in a clean worktree of its project (see
+// applytree.go), unless the run is a dry run or opts.InPlace is set. A
+// failed unit keeps its worktree, and a rerun goes on there.
+func applyUnit(m *Manifest, pu *PlanUnit, opts ApplyOptions, save func() error) error {
+	project, _, _ := strings.Cut(pu.Unit, "/")
+	spec := m.Find(project)
+	if opts.DryRun || opts.InPlace || spec == nil {
+		return applyUnitIn(m, pu, opts, save)
+	}
+	clone := ExpandPath(spec.Path)
+	fresh := pu.Status == "" || pu.Status == "pending"
+	tree, err := openApplyTree(clone, project, fresh, opts.Out)
+	if err != nil {
+		return err
+	}
+	if fresh {
+		def := defaultBranch(clone)
+		if _, err := git(clone, "merge-base", "--is-ancestor", pu.Head, "origin/"+def); err != nil {
+			return fmt.Errorf("the plan saw %s at %s, and origin/%s doesn't have it; apply releases from origin, so push %s, then rerun dagbump plan --write --carry <this plan>",
+				project, pu.Head, def, CompactPath(clone))
+		}
+	}
+	path, detachedAs, ahead := spec.Path, spec.DetachedAs, spec.DetachedAhead
+	spec.Path, spec.DetachedAs, spec.DetachedAhead = tree, defaultBranch(clone), true
+	err = applyUnitIn(m, pu, opts, save)
+	spec.Path, spec.DetachedAs, spec.DetachedAhead = path, detachedAs, ahead
+	if err != nil {
+		return fmt.Errorf("%w (kept %s for a look; a rerun goes on there)", err, CompactPath(tree))
+	}
+	closeApplyTree(clone, tree, opts.Out)
 	return nil
 }
 
-func applyUnit(m *Manifest, pu *PlanUnit, opts ApplyOptions, save func() error) error {
+func applyUnitIn(m *Manifest, pu *PlanUnit, opts ApplyOptions, save func() error) error {
 	r := &Runner{DryRun: opts.DryRun, Out: opts.Out}
 	g, err := BuildGraph(m)
 	if err != nil {
@@ -392,6 +482,17 @@ func applyUnit(m *Manifest, pu *PlanUnit, opts ApplyOptions, save func() error) 
 	p := u.Project
 	if err := Preflight(p, false); err != nil {
 		return err
+	}
+	if rp := unpushedRelease(u, pu); rp != nil {
+		fmt.Fprintf(opts.Out, "  # %s %s is committed and tagged here but not on origin; pushing it, then resuming its release\n", u.Name, pu.Version)
+		if err := pushTags(p, r, rp.Tags); err != nil {
+			return err
+		}
+		if !opts.DryRun {
+			if err := fetchTags(p.Dir); err != nil {
+				return err
+			}
+		}
 	}
 	if resumable(u, pu) {
 		fmt.Fprintf(opts.Out, "  # %s %s is on origin; resuming its release\n", u.Name, pu.Version)
@@ -497,6 +598,44 @@ func resumable(u *Unit, pu *PlanUnit) bool {
 	}
 	out, err := git(u.Project.Dir, "ls-remote", "--tags", "origin", "refs/tags/"+rp.Tags[0])
 	return err == nil && out != ""
+}
+
+// unpushedRelease returns the release of a failed unit that stopped at its
+// push: the unit's version tag is here and not on origin, HEAD is the tagged
+// release commit or the commit restoring in-repo replaces after it, and the
+// tag sits on top of origin's default branch. A pre-push hook refusing the
+// push leaves this state. It returns nil otherwise.
+func unpushedRelease(u *Unit, pu *PlanUnit) *ReleasePlan {
+	if pu.Action != "release" || pu.Status != "failed" || pu.Version == "" {
+		return nil
+	}
+	rp, err := resumePlan(u, pu.Version)
+	if err != nil {
+		return nil
+	}
+	p, tag := u.Project, rp.Tags[0]
+	if out, err := git(p.Dir, "ls-remote", "--tags", "origin", "refs/tags/"+tag); err != nil || out != "" {
+		return nil
+	}
+	if _, err := git(p.Dir, "merge-base", "--is-ancestor", tag, "HEAD"); err != nil {
+		return nil
+	}
+	after, err := git(p.Dir, "log", "--format=%s", tag+"..HEAD")
+	if err != nil {
+		return nil
+	}
+	for _, subject := range strings.Split(after, "\n") {
+		if subject != "" && subject != "release: restore in-repo replaces after "+pu.Version {
+			return nil
+		}
+	}
+	if _, err := git(p.Dir, "fetch", "--quiet", "origin", p.DefaultBranch); err != nil {
+		return nil
+	}
+	if _, err := git(p.Dir, "merge-base", "--is-ancestor", "origin/"+p.DefaultBranch, tag); err != nil {
+		return nil
+	}
+	return rp
 }
 
 // checkPlanNpmLogin checks the npm login for every release in the plan
