@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/fsnotify/fsnotify"
 	pb "github.com/panyam/devloop/gen/go/devloop/v1"
@@ -22,7 +23,13 @@ type Watcher struct {
 	fsWatcher   *fsnotify.Watcher
 	watchedDirs map[string]bool
 	stopping    bool
-	mutex       sync.RWMutex
+
+	// started and mtimes tell a chmod-only event that changed a file's contents, such as touch,
+	// from one that changed only its access time or mode (#126). mtimes holds the last
+	// modification time seen for each file an event named.
+	started time.Time
+	mtimes  map[string]time.Time
+	mutex   sync.RWMutex
 
 	// Event handling
 	eventChan   chan string
@@ -37,6 +44,8 @@ func NewWatcher(rule *pb.Rule, configPath string, verbose bool) *Watcher {
 		configPath:  configPath,
 		verbose:     verbose,
 		watchedDirs: make(map[string]bool),
+		mtimes:      make(map[string]time.Time),
+		started:     time.Now(),
 		stopChan:    make(chan struct{}),
 		stoppedChan: make(chan struct{}),
 		eventChan:   make(chan string),
@@ -363,6 +372,10 @@ func (w *Watcher) handleFileEvent(event fsnotify.Event) {
 		return // File doesn't match this rule
 	}
 
+	if !w.changedContents(event) {
+		return
+	}
+
 	if w.verbose {
 		utils.LogDevloop("[%s] File change detected: %s", w.rule.Name, event.Name)
 	}
@@ -406,6 +419,31 @@ func (w *Watcher) handleFileEvent(event fsnotify.Event) {
 		case <-w.stopChan:
 		}
 	}
+}
+
+// changedContents says whether event may have changed the file's contents. fsnotify reports a
+// change of access time or mode as Chmod. macOS raises one when a watched binary is run or a
+// watched source is read, so a rule that ran on it would trigger itself (#126). A Chmod alone
+// counts only when the file's modification time moved since the last event that named it, as
+// touch moves it. A file no earlier event named counts when it was modified after the watcher
+// started. Every other event counts, and records the time it saw.
+func (w *Watcher) changedContents(event fsnotify.Event) bool {
+	info, err := os.Stat(event.Name)
+	if err != nil {
+		return event.Op != fsnotify.Chmod
+	}
+	mtime := info.ModTime()
+	w.mutex.Lock()
+	last, seen := w.mtimes[event.Name]
+	w.mtimes[event.Name] = mtime
+	w.mutex.Unlock()
+	if event.Op != fsnotify.Chmod {
+		return true
+	}
+	if seen {
+		return !mtime.Equal(last)
+	}
+	return mtime.After(w.started)
 }
 
 // fileMatchesRule checks if a file matches this rule's patterns
