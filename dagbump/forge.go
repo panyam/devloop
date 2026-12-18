@@ -21,6 +21,9 @@ type Forge interface {
 	// Releases returns the tags of the published releases whose tag is
 	// prefix's (TagName(prefix, v)), skipping drafts and prereleases.
 	Releases(p *Project, prefix string) ([]string, error)
+	// Private reports whether the repo is private or internal, so a public
+	// Go proxy can't serve its modules.
+	Private(p *Project) (bool, error)
 	// CheckMergeCommits returns an error when the repo refuses merge
 	// commits, which PR mode needs.
 	CheckMergeCommits(p *Project) error
@@ -93,6 +96,18 @@ func (github) Release(r *Runner, p *Project, tag, v, notes string) error {
 		cmd += " --prerelease"
 	}
 	return forgeStep(r, p, p.Dir, cmd)
+}
+
+func (g github) Private(p *Project) (bool, error) {
+	repo, err := g.Repo(p)
+	if err != nil {
+		return false, err
+	}
+	out, err := forgeRun(p, "gh", "repo", "view", repo, "--json", "visibility", "--jq", ".visibility")
+	if err != nil {
+		return false, err
+	}
+	return out == "PRIVATE" || out == "INTERNAL", nil
 }
 
 func (github) Releases(p *Project, prefix string) ([]string, error) {

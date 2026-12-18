@@ -265,3 +265,37 @@ func proxyReleaseRepo(t *testing.T, extra map[string]string) (string, *Graph) {
 	must(t, err)
 	return dir, g
 }
+
+// declaire is private, so proxy.golang.org never serves it, and the wait
+// can only time out. A forge that says private skips it, with a warning
+// until GOPRIVATE covers the module.
+func TestWaitProxySkipsARepoTheForgeCallsPrivate(t *testing.T) {
+	fakeProxy(t, 1000)
+	p := &Project{Name: "declaire", Remote: "github.com/acme/declaire", Dir: t.TempDir()}
+	mods := []string{"github.com/acme/declaire@v0.2.2"}
+	bin := t.TempDir()
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	gh := func(visibility string) {
+		must(t, os.WriteFile(filepath.Join(bin, "gh"), []byte("#!/bin/sh\necho "+visibility+"\n"), 0o755))
+	}
+
+	gh("PUBLIC")
+	if err := waitProxyFor(p, mods, &Runner{Out: &strings.Builder{}}, 200*time.Millisecond); err == nil {
+		t.Fatal("a public repo the proxy never serves: no error, want a timeout")
+	}
+
+	gh("PRIVATE")
+	out := &strings.Builder{}
+	if err := waitProxyFor(p, mods, &Runner{Out: out}, 200*time.Millisecond); err != nil {
+		t.Fatalf("a private repo: %v", err)
+	}
+	if !strings.Contains(out.String(), "Add github.com/acme/declaire to GOPRIVATE") {
+		t.Errorf("no GOPRIVATE warning:\n%s", out)
+	}
+
+	t.Setenv("GOPRIVATE", "github.com/acme/*")
+	out.Reset()
+	if err := waitProxyFor(p, mods, &Runner{Out: out}, 200*time.Millisecond); err != nil || out.Len() != 0 {
+		t.Errorf("a private repo GOPRIVATE covers: err %v, said %q; want nothing", err, out)
+	}
+}
