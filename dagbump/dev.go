@@ -267,6 +267,7 @@ func (d *DevPlan) npmLinks() {
 			from[l] = dir
 		}
 	}
+	d.cloneLinks(target, done)
 	sort.Slice(d.Npm, func(i, j int) bool { return d.Npm[i].Path < d.Npm[j].Path })
 	seen := map[PeerDup]bool{}
 	for _, l := range d.Npm {
@@ -284,6 +285,82 @@ func (d *DevPlan) npmLinks() {
 			}
 		}
 	}
+}
+
+// cloneLinks links the entries a linked package resolves from its own clone
+// for other linked packages. goapplib's tsappkit-solid devDepends on
+// tsappkit ^0.1.0, so its node_modules holds the published 0.1.0, and the
+// linked tsappkit-solid would load that copy instead of the clone's
+// tsappkit. It follows each new link's target too. It skips an entry that
+// already resolves to the target, such as one another worktree's dev on
+// made, so this worktree's dev off leaves that entry alone.
+func (d *DevPlan) cloneLinks(target map[string]string, done map[string]bool) {
+	cloneOf := map[string]string{}
+	for _, l := range d.Links {
+		for _, dir := range l.Npm {
+			cloneOf[dir] = l.Dir
+		}
+	}
+	var queue []string
+	queued := map[string]bool{}
+	add := func(dir string) {
+		if !queued[dir] {
+			queued[dir] = true
+			queue = append(queue, dir)
+		}
+	}
+	for _, l := range d.Npm {
+		add(l.Target)
+	}
+	for i := 0; i < len(queue); i++ {
+		dir := queue[i]
+		root := cloneOf[dir]
+		if root == "" {
+			continue
+		}
+		for _, name := range npmDepNames(dir) {
+			to, ok := target[name]
+			if !ok || to == dir {
+				continue
+			}
+			entry, _ := nearestEntry(dir, root, name)
+			if entry == "" || done[entry] || sameFolder(entry, to) {
+				continue
+			}
+			done[entry] = true
+			d.Npm = append(d.Npm, &NpmLink{Package: name, Path: entry, Target: to})
+			add(to)
+		}
+	}
+}
+
+// npmDepNames lists the packages the package.json in dir names in any
+// dependency section.
+func npmDepNames(dir string) []string {
+	data, err := os.ReadFile(filepath.Join(dir, "package.json"))
+	if err != nil {
+		return nil
+	}
+	var pj map[string]json.RawMessage
+	if json.Unmarshal(data, &pj) != nil {
+		return nil
+	}
+	names := map[string]bool{}
+	for _, section := range []string{"dependencies", "devDependencies", "peerDependencies", "optionalDependencies"} {
+		var deps map[string]string
+		if json.Unmarshal(pj[section], &deps) == nil {
+			for n := range deps {
+				names[n] = true
+			}
+		}
+	}
+	return sortedKeys(names)
+}
+
+func sameFolder(a, b string) bool {
+	ra, err1 := filepath.EvalSymlinks(a)
+	rb, err2 := filepath.EvalSymlinks(b)
+	return err1 == nil && err2 == nil && ra == rb
 }
 
 // nearestEntry is the nearest node_modules/name from dir up to root, and the

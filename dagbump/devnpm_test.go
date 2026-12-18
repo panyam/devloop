@@ -62,3 +62,42 @@ func TestDevOnPeerCheckSeesThePlannedLinks(t *testing.T) {
 		t.Fatalf("web and kit both load base's clone after dev on, yet dups = %+v", plan.Dups)
 	}
 }
+
+// kit holds two packages. ui devDepends on core ^0.1.0, so ui's own
+// node_modules points at a published core. web links both, and dev on
+// links ui's entry to kit's core too; dev off puts it back.
+func TestDevOnLinksAClonesOwnDepOnALinkedSibling(t *testing.T) {
+	root := t.TempDir()
+	kit := repo(t, root, "kit", map[string]string{
+		"package.json":      `{"name": "kit", "private": true}` + "\n",
+		"core/package.json": `{"name": "@acme/core", "version": "1.0.0"}` + "\n",
+		"ui/package.json":   `{"name": "@acme/ui", "version": "1.0.0", "peerDependencies": {"@acme/core": "^1"}, "devDependencies": {"@acme/core": "^0.1.0"}}` + "\n",
+		RepoConfigFile:      "npm: [core, ui]\n",
+	}, "v1.0.0")
+	web := repo(t, root, "web", map[string]string{
+		"package.json": `{"name": "web", "private": true, "dependencies": {"@acme/ui": "^1.0.0", "@acme/core": "^1.0.0"}}` + "\n",
+	})
+	g, err := BuildGraph(manifestFor(t, root))
+	must(t, err)
+	mkdirs(t, web, "node_modules/@acme/ui", "node_modules/@acme/core")
+	published := filepath.Join(kit, "node_modules", ".pnpm", "core@0.1.0")
+	mkdirs(t, kit, "node_modules/.pnpm/core@0.1.0", "ui/node_modules/@acme")
+	entry := filepath.Join(kit, "ui", "node_modules", "@acme", "core")
+	must(t, os.Symlink(published, entry))
+
+	plan, err := g.DevLinks("web", nil)
+	must(t, err)
+	if len(plan.Dups) != 0 {
+		t.Errorf("ui loads kit's core once linked, yet dups = %+v", plan.Dups)
+	}
+	_, err = plan.Apply(&Runner{Out: os.Stderr})
+	must(t, err)
+	if got, _ := os.Readlink(entry); got != filepath.Join(kit, "core") {
+		t.Fatalf("ui's core entry = %q, want kit's core", got)
+	}
+	_, err = DevOff(web, &Runner{Out: os.Stderr})
+	must(t, err)
+	if got, _ := os.Readlink(entry); got != published {
+		t.Fatalf("after dev off, ui's core entry = %q, want %s back", got, published)
+	}
+}
