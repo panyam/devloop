@@ -132,8 +132,8 @@ the pins, as dev push does without the push.
 --release writes dagbump.plan after unlinking. Its seeds are the repo and the
 picked clones with unreleased commits, and it keeps only the units the repo
 depends on, as plan --to does. Fill in bump and notes, then run dagbump apply.
-apply works in the manifest's clones, so a worktree's commits need merging or
-pushing first.
+apply works in the clones the plan was written from, so a worktree stays the
+target.
 
 --only and --all pick the clones as they do for dev push.`,
 		Args: cobra.MaximumNArgs(1),

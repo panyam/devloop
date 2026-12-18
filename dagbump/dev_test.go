@@ -400,3 +400,34 @@ func TestDevWatchRunsEachLinkedPackagesWatchScript(t *testing.T) {
 		t.Fatalf("cmds = %+v, want npm run dev in kit", cmds)
 	}
 }
+
+func TestApplyUsesTheClonesThePlanWasWrittenFrom(t *testing.T) {
+	m := cascadeFixture(t)
+	app := m.Find("app")
+	worktree := filepath.Join(t.TempDir(), "app-feature")
+	sh(t, ExpandPath(app.Path), "git worktree add -q "+worktree)
+	m2 := *m
+	m2.Projects = nil
+	for _, s := range m.Projects {
+		c := *s
+		if c.Name == "app" {
+			c.Path = worktree
+		}
+		m2.Projects = append(m2.Projects, &c)
+	}
+	g, err := BuildGraph(&m2)
+	must(t, err)
+	base, _ := g.Get("base")
+	plan, err := g.Plan(PlanOptions{Seeds: []*Unit{base}})
+	must(t, err)
+	pf, err := g.NewPlanFile(plan, []string{"base"}, false)
+	must(t, err)
+
+	notes := pf.usePlanPaths(m)
+	if len(notes) != 1 || !strings.Contains(notes[0], "app: using") {
+		t.Fatalf("notes = %v", notes)
+	}
+	if ExpandPath(m.Find("app").Path) != worktree {
+		t.Fatalf("app path = %s, want the worktree %s", m.Find("app").Path, worktree)
+	}
+}
