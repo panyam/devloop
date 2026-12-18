@@ -32,7 +32,7 @@ tracked file changes.
 With no project, dev works on the repo holding the current folder, even when
 that is a worktree other than the manifest's clone.`,
 	}
-	c.AddCommand(devOnCmd(), devOffCmd(), devPushCmd(), devTagCmd(), devCheckCmd(), devStatusCmd(), devWatchCmd())
+	c.AddCommand(devOnCmd(), devOffCmd(), devPushCmd(), devTagCmd(), devReleaseCmd(), devCheckCmd(), devStatusCmd(), devWatchCmd())
 	return c
 }
 
@@ -556,6 +556,99 @@ func isolationSummary(isos []*dagbump.Isolation) string {
 	}
 	b.WriteString("  Work on these dependencies in those folders. dev push pins their branches once pushed.\n")
 	return b.String()
+}
+
+func devReleaseCmd() *cobra.Command {
+	var dryRun, yes bool
+	var agent string
+	var pinOpts dagbump.DevPinOptions
+	c := &cobra.Command{
+		Use:   "release [project]",
+		Short: "Land a repo's dev work on main, then release it and the changed clones below it",
+		Long: `Releases what a repo in dev mode changed: the repo and each picked clone, the
+ones that moved since dev on unless --only or --all says otherwise. Units
+above the repo are left for a later sweep. Dev mode is still on afterwards.
+
+1. Land. For each picked clone, dependencies first, and then the repo: a
+   folder on its default branch must have its HEAD on origin, and dev release
+   leaves that push to you. A folder on another branch, such as the
+   dev/<repo>-<branch> branch of a worktree dev on made, gets origin's
+   default branch merged in, its Go checks run, the branch pushed, and
+   origin's default branch fast-forwarded to it. If origin moved meanwhile,
+   it merges again. A merge conflict stops it.
+2. Plan. It writes dagbump.plan, seeded with the repo and the picked clones
+   with unreleased commits, kept to the repo and what it depends on.
+3. Notes. With --agent it fills bump and notes, as dagbump notes --agent
+   does. Without it, fill them in, then run dagbump apply --yes.
+4. Apply. With --yes it runs the plan, each unit from a clean worktree of
+   origin's default branch. Then the links' current HEADs become the dev on
+   baseline, so the next dagbump push pins only later work.`,
+		Args: cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			g, name, err := devGraphWith(optArg(args), dagbump.BuildGraph)
+			if err != nil {
+				return err
+			}
+			p := g.Project(name)
+			r := &dagbump.Runner{DryRun: dryRun, Out: os.Stdout}
+			fmt.Printf("dev release %s: land\n", name)
+			landed, err := g.DevLand(p, r, pinOpts)
+			if err != nil {
+				return err
+			}
+			if dryRun {
+				fmt.Println("dry run: stopping before the plan, since nothing landed")
+				return nil
+			}
+			m := g.Manifest
+			dagbump.DevPlanPaths(m, landed)
+			g, err = dagbump.BuildGraphFetched(m)
+			if err != nil {
+				return err
+			}
+			p = g.Project(name)
+			seeds, err := g.DevReleaseSeeds(p, pinOpts)
+			if err != nil {
+				return err
+			}
+			plan, err := g.Plan(dagbump.PlanOptions{Seeds: seeds, Target: p.Units})
+			if err != nil {
+				return err
+			}
+			pf, err := g.NewPlanFile(plan, []string{name}, false)
+			if err != nil {
+				return err
+			}
+			path := dagbump.PlanPath("")
+			if err := pf.Save(path); err != nil {
+				return err
+			}
+			fmt.Printf("dev release %s: wrote %s, %d unit(s)\n", name, path, len(pf.Units))
+			if agent == "" {
+				fmt.Printf("fill bump and notes (or dagbump notes --agent '<cmd>'), then run dagbump apply --yes\n")
+				return nil
+			}
+			if err := dagbump.FillNotes(pf, dagbump.NotesOptions{Agent: agent, Out: os.Stdout}); err != nil {
+				return err
+			}
+			if !yes {
+				fmt.Printf("notes filled; read %s, then run dagbump apply --yes, or dev release --yes next time\n", path)
+				return nil
+			}
+			if problems := pf.Resolve(false); len(problems) > 0 {
+				return fmt.Errorf("the plan is not ready:\n  %s", strings.Join(problems, "\n  "))
+			}
+			if err := dagbump.Apply(m, pf, dagbump.ApplyOptions{Wait: 10 * time.Minute, ProxyWait: 10 * time.Minute, Out: os.Stdout}); err != nil {
+				return err
+			}
+			return dagbump.ResetDevHeads(p.Dir)
+		},
+	}
+	c.Flags().BoolVar(&dryRun, "dry-run", false, "print the land steps only")
+	c.Flags().BoolVar(&yes, "yes", false, "apply the plan once the notes are filled")
+	c.Flags().StringVar(&agent, "agent", "", "fill bump and notes with this agent, as dagbump notes --agent does")
+	pinFlags(c, &pinOpts)
+	return c
 }
 
 func devTagCmd() *cobra.Command {
