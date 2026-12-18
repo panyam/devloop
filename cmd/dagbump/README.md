@@ -617,7 +617,7 @@ local clones instead.
 
 ```bash
 cd ~/projects/Agni/main
-dagbump dev on                          # link every manifest project below agni
+dagbump dev on                          # link every manifest project below agni, print a summary
 dagbump dev on --to goapplib=../gal-x   # link goapplib to a feature worktree instead
 dagbump dev status                      # each link: HEAD, moved, uncommitted, pushed
 dagbump dev watch                       # run each linked npm package's watch script
@@ -643,6 +643,10 @@ for the whole build. Linking one clone alone can then break the build. No tracke
 - Node resolves a linked package's imports from the clone's real folder. Say agni and the
   goapplib clone both install solid-js. The page then loads two copies, and `dev on` warns.
   Have the bundler dedupe it, such as Vite's `resolve.dedupe`.
+- A linked package can depend on another linked package. goapplib's tsappkit-solid devDepends
+  on tsappkit `^0.1.0`, so its own `node_modules` holds the published 0.1.0. `dev on` links that
+  entry to the goapplib clone's `tsappkit` too, and `dev off` puts it back. It skips an entry
+  that already points at the clone.
 - `dev on` saves what it did, and each clone's HEAD, in the git folder (`dagbump-dev.json`),
   so each worktree has its own dev mode. `dev off` undoes it and leaves the exclude lines,
   since worktrees share them.

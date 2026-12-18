@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -102,28 +103,40 @@ hook it installs one: local-ci's, when the repo has scripts/local-ci.`,
 			if err != nil {
 				return err
 			}
-			fmt.Printf("dev on %s\n", name)
-			r := &dagbump.Runner{DryRun: dryRun, Out: os.Stdout}
-			s, err := plan.Apply(r)
-			if err != nil {
+			// A real run prints a summary; the steps show only on a
+			// failure, or with --dry-run.
+			var steps bytes.Buffer
+			r := &dagbump.Runner{DryRun: dryRun, Out: &steps}
+			if dryRun {
+				fmt.Printf("dev on %s (dry run)\n", name)
+				r.Out = os.Stdout
+			}
+			if _, err := plan.Apply(r); err != nil {
+				os.Stdout.Write(steps.Bytes())
 				return err
 			}
 			note, err := dagbump.InstallDevGuard(plan.Project.Dir, r)
 			if err != nil {
+				os.Stdout.Write(steps.Bytes())
 				return fmt.Errorf("the links are on, but git push won't check them: %w", err)
 			}
-			if note != "" {
-				fmt.Printf("  # %s\n", note)
+			if dryRun {
+				fmt.Printf("  # %s\n", dash(note))
+			} else {
+				fmt.Print(plan.Summary(note))
 			}
-			for _, w := range plan.Warnings {
-				fmt.Printf("  ! %s\n", w)
+			if problems := plan.Problems(); problems != "" {
+				fmt.Printf("\n%s", problems)
 			}
-			fmt.Printf("linked %d project(s)\n", len(s.Links))
+			var next []string
 			if plan.WorkFile == "dev.go.work" {
-				fmt.Printf("%s tracks go.work, so Go sees the links only with:\n  export GOWORK=%s/dev.go.work\n", name, plan.Project.Dir)
+				next = append(next, fmt.Sprintf("%s tracks go.work, so Go sees the links only with:\n    export GOWORK=%s/dev.go.work", name, plan.Project.Dir))
 			}
 			if len(plan.Npm) > 0 {
-				fmt.Println("npm links serve each clone's built output; dagbump dev watch rebuilds it on change")
+				next = append(next, "dagbump dev watch rebuilds the npm clones when they change")
+			}
+			if len(next) > 0 {
+				fmt.Printf("\n  %s\n", strings.Join(next, "\n  "))
 			}
 			return nil
 		},

@@ -56,8 +56,24 @@ type DevPlan struct {
 	GoWork []byte
 	Npm    []*NpmLink
 	// Warnings name links that could not be made, such as a package that
-	// is not installed.
+	// is not installed. Each warning appears once.
 	Warnings []string
+	// Dups lists each peer that loads twice once the links are made, once
+	// per pair of folders.
+	Dups []PeerDup
+}
+
+// PeerDup is a peer dependency of a linked package that Node loads twice:
+// once as the repo resolves it, and once as the package's clone does. Two
+// copies of a package such as solid-js break its shared state.
+type PeerDup struct {
+	// Peer is the package that loads twice, such as solid-js.
+	Peer string
+	// Package is the linked package whose clone loads the second copy.
+	Package string
+	// Mine and Theirs are the real folders of the two copies: the repo's,
+	// then the clone's.
+	Mine, Theirs string
 }
 
 // DevLinks works out dev mode for project name. Every manifest project below
@@ -223,79 +239,199 @@ func (d *DevPlan) npmLinks() {
 	}
 	p := d.Project
 	done := map[string]bool{}
+	from := map[*NpmLink]string{}
+	warned := map[string]bool{}
+	warn := func(w string) {
+		if !warned[w] {
+			warned[w] = true
+			d.Warnings = append(d.Warnings, w)
+		}
+	}
 	for _, n := range p.Npm {
 		for _, name := range sortedKeys(n.Deps) {
 			to, ok := target[name]
 			if !ok || localNpmSpec(n.Deps[name].Spec) {
 				continue
 			}
-			entry, from := "", ""
-			for dir := filepath.Join(p.Dir, n.Dir); ; dir = filepath.Dir(dir) {
-				cand := filepath.Join(dir, "node_modules", filepath.FromSlash(name))
-				if _, err := os.Lstat(cand); err == nil {
-					entry, from = cand, dir
-					break
-				}
-				if dir == p.Dir || !strings.HasPrefix(dir, p.Dir) {
-					break
-				}
-			}
+			entry, dir := nearestEntry(filepath.Join(p.Dir, n.Dir), p.Dir, name)
 			if entry == "" {
-				d.Warnings = append(d.Warnings, fmt.Sprintf("%s: %s is not installed; install, then run dev on again", path.Join(n.Dir, "package.json"), name))
+				warn(fmt.Sprintf("%s: %s is not installed; install, then run dev on again", path.Join(n.Dir, "package.json"), name))
 				continue
 			}
 			if done[entry] {
 				continue
 			}
 			done[entry] = true
-			d.Npm = append(d.Npm, &NpmLink{Package: name, Path: entry, Target: to})
-			d.Warnings = append(d.Warnings, peerWarnings(name, from, to)...)
+			l := &NpmLink{Package: name, Path: entry, Target: to}
+			d.Npm = append(d.Npm, l)
+			from[l] = dir
 		}
 	}
+	d.cloneLinks(target, done)
 	sort.Slice(d.Npm, func(i, j int) bool { return d.Npm[i].Path < d.Npm[j].Path })
+	seen := map[PeerDup]bool{}
+	for _, l := range d.Npm {
+		if from[l] == "" {
+			continue
+		}
+		dups, warnings := d.peerCheck(l.Package, from[l], l.Target)
+		for _, w := range warnings {
+			warn(w)
+		}
+		for _, dup := range dups {
+			if !seen[dup] {
+				seen[dup] = true
+				d.Dups = append(d.Dups, dup)
+			}
+		}
+	}
 }
 
-// peerWarnings checks each peer dependency of the linked package. Node
-// resolves a linked package's imports from the clone's real folder, so a peer
-// such as solid-js can load once from the repo and once from the clone, and
-// two copies break its shared state. It also warns when the clone can't
-// resolve a peer the repo has.
-func peerWarnings(pkg, from, target string) []string {
-	data, err := os.ReadFile(filepath.Join(target, "package.json"))
+// cloneLinks links the entries a linked package resolves from its own clone
+// for other linked packages. goapplib's tsappkit-solid devDepends on
+// tsappkit ^0.1.0, so its node_modules holds the published 0.1.0, and the
+// linked tsappkit-solid would load that copy instead of the clone's
+// tsappkit. It follows each new link's target too. It skips an entry that
+// already resolves to the target, such as one another worktree's dev on
+// made, so this worktree's dev off leaves that entry alone.
+func (d *DevPlan) cloneLinks(target map[string]string, done map[string]bool) {
+	cloneOf := map[string]string{}
+	for _, l := range d.Links {
+		for _, dir := range l.Npm {
+			cloneOf[dir] = l.Dir
+		}
+	}
+	var queue []string
+	queued := map[string]bool{}
+	add := func(dir string) {
+		if !queued[dir] {
+			queued[dir] = true
+			queue = append(queue, dir)
+		}
+	}
+	for _, l := range d.Npm {
+		add(l.Target)
+	}
+	for i := 0; i < len(queue); i++ {
+		dir := queue[i]
+		root := cloneOf[dir]
+		if root == "" {
+			continue
+		}
+		for _, name := range npmDepNames(dir) {
+			to, ok := target[name]
+			if !ok || to == dir {
+				continue
+			}
+			entry, _ := nearestEntry(dir, root, name)
+			if entry == "" || done[entry] || sameFolder(entry, to) {
+				continue
+			}
+			done[entry] = true
+			d.Npm = append(d.Npm, &NpmLink{Package: name, Path: entry, Target: to})
+			add(to)
+		}
+	}
+}
+
+// npmDepNames lists the packages the package.json in dir names in any
+// dependency section.
+func npmDepNames(dir string) []string {
+	data, err := os.ReadFile(filepath.Join(dir, "package.json"))
 	if err != nil {
 		return nil
+	}
+	var pj map[string]json.RawMessage
+	if json.Unmarshal(data, &pj) != nil {
+		return nil
+	}
+	names := map[string]bool{}
+	for _, section := range []string{"dependencies", "devDependencies", "peerDependencies", "optionalDependencies"} {
+		var deps map[string]string
+		if json.Unmarshal(pj[section], &deps) == nil {
+			for n := range deps {
+				names[n] = true
+			}
+		}
+	}
+	return sortedKeys(names)
+}
+
+func sameFolder(a, b string) bool {
+	ra, err1 := filepath.EvalSymlinks(a)
+	rb, err2 := filepath.EvalSymlinks(b)
+	return err1 == nil && err2 == nil && ra == rb
+}
+
+// nearestEntry is the nearest node_modules/name from dir up to root, and the
+// folder holding that node_modules, or "" when there is none.
+func nearestEntry(dir, root, name string) (string, string) {
+	for ; ; dir = filepath.Dir(dir) {
+		cand := filepath.Join(dir, "node_modules", filepath.FromSlash(name))
+		if _, err := os.Lstat(cand); err == nil {
+			return cand, dir
+		}
+		if dir == root || !strings.HasPrefix(dir, root) {
+			return "", ""
+		}
+	}
+}
+
+// peerCheck checks each peer dependency of the linked package. Node
+// resolves a linked package's imports from the clone's real folder, so a peer
+// such as solid-js can load once from the repo and once from the clone. It
+// also warns when the clone can't resolve a peer the repo has. Both sides
+// resolve through the planned links, so the check sees what Node loads after
+// dev on.
+func (d *DevPlan) peerCheck(pkg, from, target string) ([]PeerDup, []string) {
+	data, err := os.ReadFile(filepath.Join(target, "package.json"))
+	if err != nil {
+		return nil, nil
 	}
 	var pj struct {
 		Peers map[string]string `json:"peerDependencies"`
 	}
 	if json.Unmarshal(data, &pj) != nil {
-		return nil
+		return nil, nil
 	}
+	var dups []PeerDup
 	var out []string
 	for _, peer := range sortedKeys(pj.Peers) {
-		mine := resolveNode(from, peer)
+		mine := d.resolve(from, peer)
 		if mine == "" {
 			continue
 		}
-		theirs := resolveNode(target, peer)
+		theirs := d.resolve(target, peer)
 		switch {
 		case theirs == "":
 			out = append(out, fmt.Sprintf("%s: the clone at %s can't find its peer %s; install in the clone", pkg, CompactPath(target), peer))
 		case theirs != mine:
-			out = append(out, fmt.Sprintf("%s: the repo and the clone load two copies of %s (%s and %s); have the bundler dedupe it, such as Vite's resolve.dedupe", pkg, peer, CompactPath(mine), CompactPath(theirs)))
+			dups = append(dups, PeerDup{Peer: peer, Package: pkg, Mine: mine, Theirs: theirs})
 		}
 	}
-	return out
+	return dups, out
 }
 
-// resolveNode is the real folder of package name as Node finds it from dir:
-// the nearest node_modules/name in dir or a parent. It is "" when there is none.
-func resolveNode(dir, name string) string {
+// resolve is the real folder of package name as Node finds it from dir, the
+// nearest node_modules/name in dir or a parent, with the planned links made:
+// an entry the plan links resolves to its target. It is "" when there is none.
+func (d *DevPlan) resolve(dir, name string) string {
+	planned := map[string]string{}
+	for _, l := range d.Npm {
+		planned[realPath(l.Path)] = l.Target
+	}
 	if real, err := filepath.EvalSymlinks(dir); err == nil {
 		dir = real
 	}
 	for {
-		if real, err := filepath.EvalSymlinks(filepath.Join(dir, "node_modules", filepath.FromSlash(name))); err == nil {
+		cand := filepath.Join(dir, "node_modules", filepath.FromSlash(name))
+		if to, ok := planned[realPath(cand)]; ok {
+			if real, err := filepath.EvalSymlinks(to); err == nil {
+				return real
+			}
+			return to
+		}
+		if real, err := filepath.EvalSymlinks(cand); err == nil {
 			return real
 		}
 		parent := filepath.Dir(dir)
@@ -304,6 +440,17 @@ func resolveNode(dir, name string) string {
 		}
 		dir = parent
 	}
+}
+
+// realPath resolves the symlinks in p's parent folder, but not p itself, so
+// a node_modules entry keeps its own name. It returns p when the parent
+// doesn't resolve.
+func realPath(p string) string {
+	parent, err := filepath.EvalSymlinks(filepath.Dir(p))
+	if err != nil {
+		return p
+	}
+	return filepath.Join(parent, filepath.Base(p))
 }
 
 // DevState is what dev on records in the repo's git folder, so dev off can
