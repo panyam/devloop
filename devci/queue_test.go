@@ -456,6 +456,48 @@ func TestSupersede(t *testing.T) {
 	}
 }
 
+func TestClosedPRDropsItsBranchRuns(t *testing.T) {
+	f := newFixture(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	q := f.queue(ctx, Options{Workers: 1, PerRepo: 1})
+	slow := f.commit("merged-pr", map[string]string{"code": "0", "sleep": "30"})
+	running := f.enqueue(q, slow, "merged-pr")
+	waitFor(t, q, running.ID, Running)
+	waiting := f.enqueue(q, f.commit("closed-pr", map[string]string{"code": "0"}), "closed-pr")
+	open := f.enqueue(q, f.commit("open-pr", map[string]string{"code": "0"}), "open-pr")
+	// A push after its branch's PR merged, before any new PR, still runs.
+	later := f.enqueue(q, f.commit("reused", map[string]string{"code": "0"}), "reused")
+	f.gh.mu.Lock()
+	f.gh.prs = []PRInfo{
+		{Number: 7, State: "merged", Branch: "merged-pr", Head: slow, Merge: strings.Repeat("a", 40), MergedAt: time.Now()},
+		{Number: 8, State: "closed", Branch: "closed-pr", Head: waiting.SHA},
+		{Number: 9, State: "open", Branch: "open-pr", Head: open.SHA},
+		{Number: 6, State: "merged", Branch: "reused", Head: strings.Repeat("b", 40), MergedAt: time.Now().Add(-time.Hour)},
+	}
+	f.gh.mu.Unlock()
+	start := time.Now()
+	q.dropClosedPRRuns("panyam/fake")
+
+	for _, c := range []struct {
+		id   int
+		desc string
+	}{{running.ID, "PR #7 merged"}, {waiting.ID, "PR #8 closed"}} {
+		got, _ := q.Job(c.id)
+		if got.State != Superseded || got.Err != c.desc {
+			t.Errorf("run %d is %s (%q), want superseded with %q", c.id, got.State, got.Err, c.desc)
+		}
+		if !strings.Contains(f.gh.posted(), short(got.SHA)+" error "+c.desc) {
+			t.Errorf("no %q status: %s", c.desc, f.gh.posted())
+		}
+	}
+	waitFor(t, q, open.ID, Passed)
+	waitFor(t, q, later.ID, Passed)
+	if time.Since(start) > 10*time.Second {
+		t.Errorf("the merged PR's run kept a worker for %s", time.Since(start))
+	}
+}
+
 func TestDefaultBranchRunsEveryCommit(t *testing.T) {
 	f := newFixture(t)
 	ctx, cancel := context.WithCancel(context.Background())

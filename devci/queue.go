@@ -398,12 +398,7 @@ func (q *Queue) add(req Request) *Job {
 	if req.Kind != KindHeavy && req.Branch != "" && req.Branch != defaultBranch(req.Dir) {
 		for _, o := range q.jobs {
 			if !o.Done() && o.Repo == req.Repo && o.Branch == req.Branch && o.SHA != req.SHA && o.Kind != KindHeavy {
-				o.State, o.SupersededBy, o.Finished = Superseded, req.SHA, time.Now()
-				q.recordLocked(o)
-				if c := q.cancel[o.ID]; c != nil {
-					c()
-					delete(q.cancel, o.ID)
-				}
+				q.supersedeLocked(o, req.SHA, "")
 				old = append(old, o)
 			}
 		}
@@ -730,6 +725,17 @@ func (q *Queue) setState(j *Job, from, to string) bool {
 	j.State = to
 	q.saveLocked()
 	return true
+}
+
+// supersedeLocked ends o as superseded by the commit by, with why as its reason when it isn't
+// a newer push, and stops it if it's running.
+func (q *Queue) supersedeLocked(o *Job, by, why string) {
+	o.State, o.SupersededBy, o.Err, o.Finished = Superseded, by, why, time.Now()
+	q.recordLocked(o)
+	if c := q.cancel[o.ID]; c != nil {
+		c()
+		delete(q.cancel, o.ID)
+	}
 }
 
 // finish ends an unfinished job. A job already done, such as a superseded one, keeps its state.

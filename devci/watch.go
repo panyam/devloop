@@ -112,6 +112,8 @@ func (q *Queue) Scan() []Watched {
 			r.Why = fmt.Sprintf("devci's clone at %s is gone or has no origin/HEAD. The next run clones it again.", r.Dir)
 			continue
 		}
+		// A merged or closed PR's runs go in either mode, since a push run may predate a mode change.
+		q.dropClosedPRRuns(r.Repo)
 		// The queue works in either mode (#122), so it's read before the mode check.
 		if qc, err := q.queueConfig(r.Repo); err == nil {
 			r.Queue, r.queueRead = qc, true
