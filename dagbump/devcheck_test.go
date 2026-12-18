@@ -89,3 +89,14 @@ func TestClipLinesKeepsAShortListAndCutsALongOne(t *testing.T) {
 		t.Errorf("long list = %q", got)
 	}
 }
+
+func TestDevCheckSaysToPullACloneBehindItsRelease(t *testing.T) {
+	g, mid := devPinFixture(t, false, true)
+	sh(t, mid, "git push -q origin main")
+	commitFile(t, mid, "i.go", "feat: released after")
+	sh(t, mid, "git tag v0.3.0 && git push -q origin main v0.3.0 && git reset -q --hard HEAD~1")
+	err := g.DevCheck(g.Project("app"))
+	if err == nil || !strings.Contains(err.Error(), "origin/main is 1 commit ahead and has v0.3.0: pull it") {
+		t.Fatalf("mid is behind origin's v0.3.0, yet err = %v", err)
+	}
+}

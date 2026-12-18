@@ -1374,28 +1374,58 @@ func (g *Graph) DevCheck(p *Project) error {
 // describeHead says where the clone at dir is: "<sha>, at <tag>", or
 // "<sha>, untagged, N commits past <tag>", or "<sha>, untagged, no tags".
 // Only vX.Y.Z tags count, since a sub-module's tag doesn't release the repo.
+// When origin's copy of the branch is ahead, as git last fetched it, it adds
+// how far, and "pull it" when origin has a newer release than HEAD: the
+// clone is then only stale, and may need no release of its own.
 func describeHead(dir string) string {
 	head, err := git(dir, "rev-parse", "HEAD")
 	if err != nil {
 		return err.Error()
 	}
-	short := head
-	if len(short) > 12 {
-		short = short[:12]
+	out := head
+	if len(out) > 12 {
+		out = out[:12]
 	}
-	// The repo's own vX.Y.Z tags, not a sub-module's dir/vX.Y.Z.
-	tag, err := git(dir, "describe", "--tags", "--abbrev=0", "--match", "v[0-9]*", "HEAD")
+	tag, n := tagDistance(dir, "HEAD")
+	if tag == "" {
+		out += ", untagged, no tags"
+	} else if n == "0" {
+		out += ", at " + tag
+	} else {
+		out += ", untagged, " + commits(n) + " past " + tag
+	}
+	branch, err := git(dir, "rev-parse", "--abbrev-ref", "HEAD")
+	if err != nil || branch == "HEAD" {
+		return out
+	}
+	up := "origin/" + branch
+	ahead, err := git(dir, "rev-list", "--count", "HEAD.."+up)
+	if err != nil || ahead == "0" {
+		return out
+	}
+	out += "; " + up + " is " + commits(ahead) + " ahead"
+	if upTag, _ := tagDistance(dir, up); upTag != "" && upTag != tag {
+		out += " and has " + upTag + ": pull it"
+	}
+	return out
+}
+
+// tagDistance is the newest vX.Y.Z tag reachable from rev, and how many
+// commits rev is past it, or "" when there is none.
+func tagDistance(dir, rev string) (tag, n string) {
+	tag, err := git(dir, "describe", "--tags", "--abbrev=0", "--match", "v[0-9]*", rev)
 	if err != nil {
-		return short + ", untagged, no tags"
+		return "", ""
 	}
-	n, _ := git(dir, "rev-list", "--count", tag+"..HEAD")
-	switch n {
-	case "0":
-		return short + ", at " + tag
-	case "1":
-		return short + ", untagged, 1 commit past " + tag
+	n, _ = git(dir, "rev-list", "--count", tag+".."+rev)
+	return tag, n
+}
+
+func commits(n string) string {
+	if n == "1" {
+		return "1 commit"
 	}
-	return short + ", untagged, " + n + " commits past " + tag
+	return n + " commits"
 }
 
 // DevPush runs DevPin and pushes the repo's branch. The dev links stay.
