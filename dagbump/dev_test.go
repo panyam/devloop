@@ -265,22 +265,6 @@ func TestDevPinPicksClonesThatMovedSinceDevOn(t *testing.T) {
 	}
 }
 
-func TestDevPinRefusesAnUnreleasedNpmPackage(t *testing.T) {
-	g := npmAppFixture(t, map[string]string{
-		"package.json": `{"name": "web", "private": true, "dependencies": {"@acme/kit": "^1.0.0"}}` + "\n",
-	})
-	web := g.Project("web").Dir
-	must(t, os.MkdirAll(filepath.Join(web, "node_modules", "@acme", "kit"), 0o755))
-	plan, err := g.DevLinks("web", nil)
-	must(t, err)
-	_, err = plan.Apply(&Runner{Out: io.Discard})
-	must(t, err)
-	_, err = g.DevPin(g.Project("web"), &Runner{DryRun: true, Out: io.Discard}, DevPinOptions{Only: []string{"kit"}})
-	if err == nil || !strings.Contains(err.Error(), "@acme/kit has 1 commit(s) since v1.0.0") {
-		t.Fatalf("err = %v", err)
-	}
-}
-
 func TestDevPinNeedsDevMode(t *testing.T) {
 	g, err := BuildGraph(cascadeFixture(t))
 	must(t, err)

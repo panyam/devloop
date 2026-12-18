@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/panyam/devloop/dagbump"
 	"github.com/spf13/cobra"
@@ -232,9 +233,16 @@ When one picked clone requires another, dev push pins the requiring clone
 first, in its own repo, with its own "Pin dev deps" commit and a push. Its
 users then pin to that new HEAD.
 
-It refuses when the repo has uncommitted changes, when a linked clone has
-uncommitted changes or an unpushed HEAD, and when a linked npm package has
-commits since its last release. npm links pin only to releases.`,
+A linked npm package with commits since its last release gets a dev
+prerelease, such as v1.4.1-dev.2: the next patch, and one past the highest
+dev number on origin. The release commit goes on a detached HEAD, and only
+its tag is pushed, so the clone's branch stays as it was. npm publishes it
+under the dev dist-tag, from dagbump or from the repo's workflow. The repo
+then pins the exact version, and its Go requires on that unit pin to the
+same tag. dev push waits up to --wait for npm to serve it.
+
+It refuses when the repo has uncommitted changes, and when a linked clone has
+uncommitted changes or an unpushed HEAD.`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			g, name, err := devGraph(optArg(args))
@@ -260,6 +268,7 @@ commits since its last release. npm links pin only to releases.`,
 func pinFlags(c *cobra.Command, opts *dagbump.DevPinOptions) {
 	c.Flags().StringSliceVar(&opts.Only, "only", nil, "pin only these linked projects, moved or not")
 	c.Flags().BoolVar(&opts.All, "all", false, "pin every linked project")
+	c.Flags().DurationVar(&opts.Wait, "wait", 15*time.Minute, "how long to wait for npm to serve a dev prerelease")
 }
 
 func devCheckCmd() *cobra.Command {

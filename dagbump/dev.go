@@ -9,7 +9,9 @@ import (
 	"path"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
+	"time"
 
 	"golang.org/x/mod/modfile"
 	"golang.org/x/mod/module"
@@ -414,24 +416,7 @@ func (d *DevPlan) Apply(r *Runner) (*DevState, error) {
 			continue
 		}
 		ls := &NpmLinkState{NpmLink: *l}
-		fi, err := os.Lstat(l.Path)
-		if err != nil {
-			return nil, err
-		}
-		if fi.Mode()&os.ModeSymlink != 0 {
-			if ls.Was, err = os.Readlink(l.Path); err != nil {
-				return nil, err
-			}
-			if err := os.Remove(l.Path); err != nil {
-				return nil, err
-			}
-		} else {
-			ls.Moved = l.Path + ".dagbump-dev"
-			if err := os.Rename(l.Path, ls.Moved); err != nil {
-				return nil, err
-			}
-		}
-		if err := os.Symlink(l.Target, l.Path); err != nil {
+		if err := ls.link(); err != nil {
 			return nil, err
 		}
 		s.Npm = append(s.Npm, ls)
@@ -440,6 +425,52 @@ func (d *DevPlan) Apply(r *Runner) (*DevState, error) {
 		return s, nil
 	}
 	return s, writeDevState(dir, s)
+}
+
+// link points the entry at its clone, and records what was there: the
+// symlink target a package manager made, or where a real folder moved.
+func (ls *NpmLinkState) link() error {
+	fi, err := os.Lstat(ls.Path)
+	if err != nil {
+		return err
+	}
+	if fi.Mode()&os.ModeSymlink != 0 {
+		if ls.Was, err = os.Readlink(ls.Path); err != nil {
+			return err
+		}
+		if err := os.Remove(ls.Path); err != nil {
+			return err
+		}
+	} else {
+		ls.Moved = ls.Path + ".dagbump-dev"
+		if err := os.RemoveAll(ls.Moved); err != nil {
+			return err
+		}
+		if err := os.Rename(ls.Path, ls.Moved); err != nil {
+			return err
+		}
+	}
+	return os.Symlink(ls.Target, ls.Path)
+}
+
+// relinkNpm points each npm entry of the repo at dir back at its clone, after
+// a package manager replaced it, and saves what it replaced.
+func relinkNpm(dir string, r *Runner) error {
+	s, err := ReadDevState(dir)
+	if err != nil || s == nil {
+		return err
+	}
+	for _, ls := range s.Npm {
+		if t, err := os.Readlink(ls.Path); err == nil && t == ls.Target {
+			continue
+		}
+		r.Note("link %s -> %s again", relOrAbs(dir, ls.Path), CompactPath(ls.Target))
+		ls.Was, ls.Moved = "", ""
+		if err := ls.link(); err != nil {
+			return err
+		}
+	}
+	return writeDevState(dir, s)
 }
 
 func writeDevState(dir string, s *DevState) error {
@@ -567,6 +598,9 @@ type DevPinOptions struct {
 	Only []string
 	// All pins every linked project.
 	All bool
+	// Wait is how long to wait for npm to serve a dev prerelease that a
+	// workflow publishes, before the repo pins it.
+	Wait time.Duration
 }
 
 // DevPin pins the repo's Go requires on linked modules to each picked
@@ -635,15 +669,21 @@ func (g *Graph) devPin(p *Project, s *DevState, r *Runner, opts DevPinOptions) (
 			heads[l.Project] = head
 		}
 	}
+	devUnits := map[string]*Unit{}
 	for _, n := range s.Npm {
-		if msg := g.npmUnreleased(n, links); msg != "" {
+		l, u, msg := g.npmDevUnit(p, n, links)
+		if msg != "" {
 			problems = append(problems, msg)
+		} else if u != nil {
+			devUnits[l.Project] = u
 		}
 	}
 	if len(problems) > 0 {
 		return "", &pinProblems{p.Name, problems}
 	}
 	r.Env = g.goEnv()
+	vers := map[string]string{}    // Go module -> the dev prerelease to pin
+	npmPins := map[string]string{} // npm package -> the dev prerelease to pin
 
 	// A picked clone that requires another picked clone gets pinned, and
 	// pushed, before its users, so they pin to a HEAD whose go.mod builds
@@ -653,23 +693,40 @@ func (g *Graph) devPin(p *Project, s *DevState, r *Runner, opts DevPinOptions) (
 		if q == nil {
 			continue
 		}
-		subject, err := g.pinRepo(q, l.Project, byModule, heads, r)
-		if err != nil || subject == "" {
+		subject, err := g.pinRepo(q, l.Project, byModule, heads, vers, nil, r, opts.Wait)
+		if err != nil {
+			return "", err
+		}
+		if subject != "" {
+			if err := r.Step(l.Dir, "git push"); err != nil {
+				return "", err
+			}
+			if r.DryRun {
+				heads[l.Project] = "<" + l.Project + " HEAD after its pin>"
+			} else if heads[l.Project], err = git(l.Dir, "rev-parse", "HEAD"); err != nil {
+				return "", err
+			}
+		}
+		if du := devUnits[l.Project]; du != nil {
+			u := du
+			for _, x := range q.Units {
+				if x.Name == du.Name {
+					u = x
+				}
+			}
+			v, err := g.devRelease(u, r)
 			if err != nil {
 				return "", err
 			}
-			continue
-		}
-		if err := r.Step(l.Dir, "git push"); err != nil {
-			return "", err
-		}
-		if r.DryRun {
-			heads[l.Project] = "<" + l.Project + " HEAD after its pin>"
-		} else if heads[l.Project], err = git(l.Dir, "rev-parse", "HEAD"); err != nil {
-			return "", err
+			for _, m := range u.Modules {
+				vers[m.Path] = v
+			}
+			for _, n := range u.PublicNpm() {
+				npmPins[n.Name] = strings.TrimPrefix(v, "v")
+			}
 		}
 	}
-	subject, err := g.pinRepo(p, p.Name, byModule, heads, r)
+	subject, err := g.pinRepo(p, p.Name, byModule, heads, vers, npmPins, r, opts.Wait)
 	if err != nil {
 		return "", err
 	}
@@ -680,21 +737,35 @@ func (g *Graph) devPin(p *Project, s *DevState, r *Runner, opts DevPinOptions) (
 }
 
 // pinRepo pins q's requires on the modules of picked clones other than q
-// itself to their heads, tidies and commits. It returns "" when nothing
-// moved.
-func (g *Graph) pinRepo(q *Project, self string, byModule map[string]*DevLink, heads map[string]string, r *Runner) (string, error) {
+// itself to their heads, or to the dev prerelease in vers, tidies and
+// commits. It moves each npm dependency in npmPins to that exact version,
+// once npm serves it, and links the npm entries to the clones again, since
+// the package manager replaced them. It returns "" when nothing moved.
+func (g *Graph) pinRepo(q *Project, self string, byModule map[string]*DevLink, heads, vers, npmPins map[string]string, r *Runner, wait time.Duration) (string, error) {
 	type pin struct{ dir, mod, head, project string }
 	var pins []pin
 	for _, m := range q.Modules {
 		for _, req := range sortedKeys(m.Requires) {
 			l := byModule[req]
-			if l == nil || l.Project == self || pinnedAt(l, req, m.Requires[req], g) == heads[l.Project] {
+			if l == nil || l.Project == self {
 				continue
 			}
-			pins = append(pins, pin{m.Dir, req, heads[l.Project], l.Project})
+			if v := vers[req]; v != "" {
+				if m.Requires[req] != v {
+					pins = append(pins, pin{m.Dir, req, v, l.Project})
+				}
+				continue
+			}
+			if pinnedAt(l, req, m.Requires[req], g) != heads[l.Project] {
+				pins = append(pins, pin{m.Dir, req, heads[l.Project], l.Project})
+			}
 		}
 	}
-	if len(pins) == 0 {
+	npmSteps, npmEdges, err := npmDevPins(q, npmPins, r)
+	if err != nil {
+		return "", err
+	}
+	if len(pins) == 0 && len(npmSteps) == 0 {
 		return "", nil
 	}
 	r.Base = q.Dir
@@ -715,6 +786,19 @@ func (g *Graph) pinRepo(q *Project, self string, byModule map[string]*DevLink, h
 	if err := tidy(q, r, touched); err != nil {
 		return "", err
 	}
+	if len(npmSteps) > 0 {
+		if err := g.waitAvailable(npmEdges, r, wait); err != nil {
+			return "", err
+		}
+		for _, st := range npmSteps {
+			if err := r.Step(filepath.Join(q.Dir, st[0]), st[1]); err != nil {
+				return "", err
+			}
+		}
+		for _, e := range npmEdges {
+			pinned[e.Module] = strings.TrimPrefix(e.Latest, "v")
+		}
+	}
 	subject := "Pin dev deps"
 	var body []string
 	for _, name := range sortedKeys(pinned) {
@@ -724,7 +808,79 @@ func (g *Graph) pinRepo(q *Project, self string, byModule map[string]*DevLink, h
 	if err := r.Step(q.Dir, cmd); err != nil {
 		return "", err
 	}
+	if len(npmSteps) > 0 && !r.DryRun {
+		if err := relinkNpm(q.Dir, r); err != nil {
+			return "", err
+		}
+	}
 	return subject, nil
+}
+
+// npmDevPins lists the commands that move q's dependencies in npmPins to
+// those exact versions, in the package's folder, and the edges to wait on.
+func npmDevPins(q *Project, npmPins map[string]string, r *Runner) ([][2]string, []*Edge, error) {
+	var steps [][2]string
+	var edges []*Edge
+	for _, u := range q.Units {
+		for _, n := range u.Npm {
+			for _, name := range sortedKeys(npmPins) {
+				v := npmPins[name]
+				d, ok := n.Deps[name]
+				if !ok || strings.TrimSpace(d.Spec) == v {
+					continue
+				}
+				if n.PolicyErr != "" {
+					return nil, nil, errors.New(n.PolicyErr)
+				}
+				if n.Manager == "pnpm" && n.LockDir != "" {
+					if r.DryRun {
+						r.Note("allow %s@%s in pnpm-workspace.yaml minimumReleaseAgeExclude, if the file keeps that list", name, v)
+					} else if f, err := allowFreshVersion(n.LockDir, name, v); err != nil {
+						return nil, nil, err
+					} else if f != "" {
+						r.Note("added %s@%s to %s minimumReleaseAgeExclude", name, v, CompactPath(f))
+					}
+				}
+				wsRoot := isPnpmWorkspaceRoot(filepath.Join(q.Dir, n.Dir))
+				cmd := npmAddCmd(n.Manager, name, strings.TrimSpace(d.Spec), d.Section, v, wsRoot)
+				steps = append(steps, [2]string{n.Dir, strings.Replace(cmd, name+"@^"+v, name+"@"+v, 1)})
+				edges = append(edges, &Edge{Kind: "npm", Module: name, Latest: "v" + v})
+			}
+		}
+	}
+	return steps, edges, nil
+}
+
+// devRelease cuts the next -dev prerelease of u: the patch after its
+// version, and one past the highest dev number on origin for that patch.
+func (g *Graph) devRelease(u *Unit, r *Runner) (string, error) {
+	p := u.Project
+	if u.Version == "" {
+		return "", fmt.Errorf("%s has never been released, so it has no version to cut a dev prerelease from; release it first (dagbump dev off --release)", u.Name)
+	}
+	if !r.DryRun {
+		if err := fetchTags(p.Dir); err != nil {
+			return "", err
+		}
+	}
+	next, err := NextVersion(u.Version, "patch")
+	if err != nil {
+		return "", err
+	}
+	stem := TagName(u.PrimaryPrefix(), next) + "-dev."
+	out, _ := git(p.Dir, "tag", "-l", stem+"*")
+	top := 0
+	for _, t := range strings.Fields(out) {
+		if n, err := strconv.Atoi(strings.TrimPrefix(t, stem)); err == nil && n > top {
+			top = n
+		}
+	}
+	v := fmt.Sprintf("%s-dev.%d", next, top+1)
+	r.Note("dev release %s %s", u.Name, v)
+	if _, err := g.Release(u, r, ReleaseOptions{Version: v, Dev: true, Force: true}); err != nil {
+		return "", err
+	}
+	return v, nil
 }
 
 // pinOrder sorts links so each comes after the links it depends on.
@@ -858,23 +1014,38 @@ func pinnedAt(l *DevLink, mod, version string, g *Graph) string {
 			}
 		}
 	}
-	full, err := git(l.Dir, "rev-parse", "--verify", "-q", TagName(prefix, version)+"^{commit}")
+	return tagPins(l.Dir, TagName(prefix, version))
+}
+
+// tagPins is the commit of tag. A -dev prerelease tag sits on release
+// commits off the branch, so it pins the commit the branch shares with
+// it: HEAD, until the clone moves on.
+func tagPins(dir, tag string) string {
+	full, err := git(dir, "rev-parse", "--verify", "-q", tag+"^{commit}")
+	if err != nil || !IsDevVersion(path.Base(tag)) {
+		return full
+	}
+	base, err := git(dir, "merge-base", full, "HEAD")
 	if err != nil {
 		return ""
 	}
-	return full
+	return base
 }
 
-// npmUnreleased names a linked npm package whose folder has commits since
-// its unit's last release, or returns "".
-func (g *Graph) npmUnreleased(n *NpmLinkState, links []*DevLink) string {
+// npmDevUnit finds the linked clone and unit of the npm package n. It
+// returns the unit when p's spec doesn't cover the clone's HEAD, so dev
+// push must cut a dev prerelease. A stable spec covers HEAD while the
+// package's folder has no commits since the release. A dev spec covers HEAD
+// while its tag sits on top of HEAD. The message is set when no dev
+// prerelease can help.
+func (g *Graph) npmDevUnit(p *Project, n *NpmLinkState, links []*DevLink) (*DevLink, *Unit, string) {
 	for _, l := range links {
 		if l.Npm[n.Package] == "" {
 			continue
 		}
-		q := g.Project(l.Project)
+		q := g.projectAt(l)
 		if q == nil {
-			return ""
+			return nil, nil, ""
 		}
 		for _, u := range q.Units {
 			for _, pkg := range u.Npm {
@@ -883,17 +1054,38 @@ func (g *Graph) npmUnreleased(n *NpmLinkState, links []*DevLink) string {
 				}
 				base := q.baseTag(u)
 				if base == "" {
-					return fmt.Sprintf("npm package %s has never been released; release %s first (dagbump dev off --release)", n.Package, u.Name)
+					return nil, nil, fmt.Sprintf("npm package %s has never been released; release %s first (dagbump dev off --release)", n.Package, u.Name)
 				}
-				spec := "."
-				if pkg.Dir != "" {
-					spec = pkg.Dir
+				head, _ := git(l.Dir, "rev-parse", "HEAD")
+				if spec := npmSpecIn(p, n.Package); IsDevVersion(spec) {
+					if tagPins(l.Dir, TagName(u.PrimaryPrefix(), "v"+spec)) == head {
+						return nil, nil, ""
+					}
+				} else {
+					dir := "."
+					if pkg.Dir != "" {
+						dir = pkg.Dir
+					}
+					if out, err := git(l.Dir, "rev-list", "--count", base+"..HEAD", "--", dir); err != nil || out == "0" {
+						return nil, nil, ""
+					}
 				}
-				out, err := git(l.Dir, "rev-list", "--count", base+"..HEAD", "--", spec)
-				if err == nil && out != "0" {
-					return fmt.Sprintf("npm package %s has %s commit(s) since %s; npm links pin only to releases, so release %s first (dagbump dev off --release)", n.Package, out, base, u.Name)
+				if u.NpmPublish() == "none" {
+					return nil, nil, fmt.Sprintf("npm package %s has commits since %s, and %s publishes no npm package to cut a dev prerelease with", n.Package, base, u.Name)
 				}
-				return ""
+				return l, u, ""
+			}
+		}
+	}
+	return nil, nil, ""
+}
+
+// npmSpecIn is the first spec p's packages give for the npm package name.
+func npmSpecIn(p *Project, name string) string {
+	for _, u := range p.Units {
+		for _, n := range u.Npm {
+			if d, ok := n.Deps[name]; ok {
+				return strings.TrimSpace(d.Spec)
 			}
 		}
 	}
