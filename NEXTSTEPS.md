@@ -25,8 +25,7 @@ Maintained by /checkpoint: one thread per branch, pruned when the branch merges.
   tsappkit-dock bump in notations, dirty clones diffpp, excaliframe and
   lilbattle. declaire's plan unit stays `failed` until it's in `GOPRIVATE`.
 - dagbump follow-ups: #79, #81, #82, #83, #84, #90. Older P3: #61, #63, #67, #73, #94.
-- This run: merged PR 129 and closed #128 and #130. PRs 127 and 129 are on main untagged;
-  the newest tag is v0.8.16, and `make tag-next` tags them after main's CI passes.
+- This run: merged PR 129, closed #128 and #130, and released v0.9.0 through dagbump apply.
 
 ## Across threads
 
