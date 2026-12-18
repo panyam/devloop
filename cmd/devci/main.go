@@ -229,6 +229,7 @@ func serve(cache, defaultRoot string, args []string) {
 	fs := flag.NewFlagSet("devci serve", flag.ExitOnError)
 	addr := fs.String("addr", "127.0.0.1:7317", "where to listen; loopback only")
 	workers := fs.Int("workers", 3, "runs at once")
+	overflowAfter := fs.Duration("overflow-after", 5*time.Minute, "send a push run queued this long to GitHub Actions, in a public repo whose workflows opt in; 0 keeps runs local")
 	keep := fs.Int("keep", 500, "finished runs to keep; older ones go with their logs and artifacts")
 	keepDays := fs.Int("keep-days", 180, "days runs.db keeps a finished run's record and steps")
 	url := fs.String("url", "http://localci:7317", "where the dashboard answers, for check runs' details links")
@@ -256,7 +257,7 @@ func serve(cache, defaultRoot string, args []string) {
 	if err != nil {
 		log.Fatalf("devci: reading the GitHub App: %v", err)
 	}
-	q, err := devci.New(devci.Options{Root: *root, Workers: *workers, RunnerRoots: runnerRoots, Keep: *keep, KeepDays: *keepDays, App: app, URL: *url}, devci.GH{App: app})
+	q, err := devci.New(devci.Options{Root: *root, Workers: *workers, OverflowAfter: *overflowAfter, RunnerRoots: runnerRoots, Keep: *keep, KeepDays: *keepDays, App: app, URL: *url}, devci.GH{App: app})
 	if err != nil {
 		log.Fatal(err)
 	}
