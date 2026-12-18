@@ -24,6 +24,8 @@ func TestDevCheckRefusesAMovedCloneUntilItIsPinned(t *testing.T) {
 	g, mid := devPinFixture(t, false, true)
 	sh(t, mid, "git push -q origin main")
 	head, _ := git(mid, "rev-parse", "HEAD")
+	// A sub-module's tag at HEAD doesn't make the repo tagged.
+	sh(t, mid, "git tag sub/v9.0.0")
 	err := g.DevCheck(g.Project("app"))
 	if err == nil {
 		t.Fatal("mid moved since dev on and app still requires v0.2.0, yet DevCheck passed")
@@ -76,5 +78,14 @@ func TestDevCheckIgnoresUncommittedChangesInTheRepo(t *testing.T) {
 	must(t, err)
 	if err := g.DevCheck(g.Project("app")); err != nil {
 		t.Fatalf("a push sends only commits, yet DevCheck = %v", err)
+	}
+}
+
+func TestClipLinesKeepsAShortListAndCutsALongOne(t *testing.T) {
+	if got := clipLines("a\nb", 3, "more"); got != "a\nb" {
+		t.Errorf("short list = %q", got)
+	}
+	if got := clipLines("a\nb\nc\nd\ne", 3, "see --dry-run"); got != "a\nb\nc\n... 2 more lines; see --dry-run" {
+		t.Errorf("long list = %q", got)
 	}
 }

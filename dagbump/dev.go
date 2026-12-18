@@ -1358,7 +1358,8 @@ func (g *Graph) DevCheck(p *Project) error {
 	fmt.Fprintf(&b, "\n  %s needs those commits, and you are pushing work in progress:\n    dagbump dev push\n", p.Name)
 	b.WriteString("    It pins each moved clone (an untagged HEAD as a pseudo-version), commits \"Pin dev deps\",\n    and pushes. The links stay.")
 	if subject != "" {
-		b.WriteString(" It would run:\n      " + strings.ReplaceAll(strings.TrimRight(steps.String(), "\n"), "\n", "\n      "))
+		run := clipLines(strings.TrimRight(steps.String(), "\n"), 8, "dagbump dev push --dry-run shows them all")
+		b.WriteString(" It would run:\n      " + strings.ReplaceAll(run, "\n", "\n      "))
 	}
 	b.WriteString("\n\n  You are cutting a release:\n    dagbump dev off --release\n")
 	fmt.Fprintf(&b, "    It removes the links and writes dagbump.plan, seeded with %s and the moved clones that\n", p.Name)
@@ -1372,6 +1373,7 @@ func (g *Graph) DevCheck(p *Project) error {
 
 // describeHead says where the clone at dir is: "<sha>, at <tag>", or
 // "<sha>, untagged, N commits past <tag>", or "<sha>, untagged, no tags".
+// Only vX.Y.Z tags count, since a sub-module's tag doesn't release the repo.
 func describeHead(dir string) string {
 	head, err := git(dir, "rev-parse", "HEAD")
 	if err != nil {
@@ -1381,7 +1383,8 @@ func describeHead(dir string) string {
 	if len(short) > 12 {
 		short = short[:12]
 	}
-	tag, err := git(dir, "describe", "--tags", "--abbrev=0", "HEAD")
+	// The repo's own vX.Y.Z tags, not a sub-module's dir/vX.Y.Z.
+	tag, err := git(dir, "describe", "--tags", "--abbrev=0", "--match", "v[0-9]*", "HEAD")
 	if err != nil {
 		return short + ", untagged, no tags"
 	}
@@ -1473,4 +1476,14 @@ func (g *Graph) DevWatch(p *Project) ([]WatchCmd, []string, error) {
 		cmds = append(cmds, WatchCmd{Package: n.Package, Dir: n.Target, Command: mgr + " run " + script})
 	}
 	return cmds, none, nil
+}
+
+// clipLines keeps the first n lines of s, and ends a longer s with a line
+// saying how many were cut and where to see them.
+func clipLines(s string, n int, where string) string {
+	lines := strings.Split(s, "\n")
+	if len(lines) <= n {
+		return s
+	}
+	return strings.Join(lines[:n], "\n") + fmt.Sprintf("\n... %d more lines; %s", len(lines)-n, where)
 }
