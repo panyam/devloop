@@ -437,7 +437,7 @@ module of the unit that requires it. The unit's other modules keep their version
 | `release [name] --resume [--version vX]` | Finish a release whose tags are already on origin. See [Release steps](#release-steps) |
 | `release [name] --next-patch [--no-github-release]` | Tag the next patch, or exit 0 when nothing is unreleased. `--no-github-release` pushes the tags without a forge release. See [Staged releases](#staged-releases) |
 | `publish [name] [--tag vX]` | Create the forge release for a tag that `--no-github-release` pushed |
-| `dev on\|off\|push\|status [name]` | Build a repo against local clones of its dependencies. See [Dev mode](#dev-mode) |
+| `dev on\|off\|push\|status\|watch [name]` | Build a repo against local clones of its dependencies. See [Dev mode](#dev-mode) |
 
 Every command takes `--json`, and `update`, `release` and `publish` take `--dry-run`. `init`,
 `context`, `update`, `release` and `publish` default to the repo holding the current folder, so a
@@ -620,6 +620,7 @@ cd ~/projects/Agni/main
 dagbump dev on                          # link every manifest project below agni
 dagbump dev on --to goapplib=../gal-x   # link goapplib to a feature worktree instead
 dagbump dev status                      # each link: HEAD, moved, uncommitted, pushed
+dagbump dev watch                       # run each linked npm package's watch script
 dagbump dev push                        # pin moved clones' pushed HEADs, commit, push
 dagbump dev off --release               # unlink and write a plan up to agni
 dagbump dev off                         # unlink
@@ -632,10 +633,15 @@ for the whole build. Linking one clone alone can then break the build. No tracke
 - Go links are `replace` lines in an untracked `go.work`, listed in `.git/info/exclude`. When
   the repo tracks its own `go.work`, `dev on` writes `dev.go.work` beside it, with the tracked
   `use` lines. Go reads it only with `GOWORK` set to its path, and `dev on` prints the `export`
-  line.
+  line. devloop sets `GOWORK` for its rule commands when it finds `dev.go.work` between the
+  project root and the git root.
 - npm links replace the installed `node_modules` entries with links to the clones. A linked
-  package serves the clone's built output, so run its build or watch script after a change.
-  `pnpm install` puts the entries back, and `dev on` again relinks them.
+  package serves the clone's built output. `dev watch` runs each linked package's `watch`,
+  `dev` or `build:watch` script until stopped, and a devloop rule can run it. `pnpm install`
+  puts the entries back, and `dev on` again relinks them.
+- Node resolves a linked package's imports from the clone's real folder. Say agni and the
+  goapplib clone both install solid-js. The page then loads two copies, and `dev on` warns.
+  Have the bundler dedupe it, such as Vite's `resolve.dedupe`.
 - `dev on` saves what it did, and each clone's HEAD, in the git folder (`dagbump-dev.json`),
   so each worktree has its own dev mode. `dev off` undoes it and leaves the exclude lines,
   since worktrees share them.
@@ -648,19 +654,19 @@ when the repo or a picked clone has uncommitted changes, or when a picked clone'
 remote branch. npm links pin only to releases, so it refuses a picked npm package with commits
 since its last release. `dev off --pin` pins without pushing, then unlinks.
 
+When one picked clone requires another, `dev push` pins the requiring clone first. Say
+goapplib's change needs an unreleased servicekit change. `dev push` commits `Pin dev deps` in
+goapplib, pinning servicekit, and pushes goapplib. Then agni pins goapplib's new HEAD.
+
 `release` refuses a unit that requires a pseudo-version of a manifest module, and `plan` adds
 that module's unit as a release ahead of it. Once it releases, the require lags the tag and
 `apply` updates it. `dev off --release` writes `dagbump.plan` seeded with the repo and each
 moved clone that has unreleased commits, kept to the repo and what it depends on (`plan --to`).
-Fill in bump and notes, then run `apply`. `apply` works in the manifest's clones, so merge or
-push a worktree's commits first.
+Fill in bump and notes, then run `apply`. `apply` works in the clones the plan was written
+from, so a plan written in a worktree updates and releases that worktree.
 
 dagbump's own Go commands run with `GOWORK=off`, so `update`, `release` and the check step
 never build against the links.
-
-A pin covers the repo's own requires. Say goapplib's change needs an unreleased servicekit
-change. Then goapplib needs its own `dev push` first, so that goapplib's go.mod pins
-servicekit.
 
 ## PR mode
 
