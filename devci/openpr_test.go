@@ -49,11 +49,14 @@ func TestOpenPR(t *testing.T) {
 	for _, want := range []string{
 		`<span id="chips">`, `<button data-f="nopr">No PR</button>`,
 		fmt.Sprintf(`<button class="open-pr" data-id="%d">Open PR</button>`, branchRun.ID),
-		`<tr data-pr="" data-default="1" data-release="">`,
 	} {
 		if !strings.Contains(list, want) {
 			t.Errorf("the list lacks %q", want)
 		}
+	}
+	onDefault := get("/?f=default")
+	if !strings.Contains(onDefault, fmt.Sprintf(`<a href="/runs/%d">`, mainRun.ID)) || strings.Contains(onDefault, fmt.Sprintf(`<a href="/runs/%d">`, branchRun.ID)) {
+		t.Errorf("the default branch chip should keep run %d and drop run %d", mainRun.ID, branchRun.ID)
 	}
 	if strings.Contains(list, fmt.Sprintf(`data-id="%d">Open PR`, mainRun.ID)) {
 		t.Error("a run on the default branch offers Open PR")

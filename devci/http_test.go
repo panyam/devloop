@@ -75,7 +75,7 @@ func TestHTTP(t *testing.T) {
 		t.Errorf("dashboard lacks the run: %s", page)
 	}
 	_, runList := get("/", "")
-	for _, want := range []string{`<input id="filter"`, `<th data-col="queued" data-num>Queued</th>`, `<span class="pill passed">passed</span>`, `data-sort="5"`, "s ago</td>"} {
+	for _, want := range []string{`<input id="filter"`, `<th data-col="queued" data-num>Queued</th>`, `<span class="pill passed">passed</span>`, `<span id="count">1 run</span>`, "s ago</td>"} {
 		if !strings.Contains(runList, want) {
 			t.Errorf("the run list lacks %q", want)
 		}
