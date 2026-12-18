@@ -169,3 +169,24 @@ func TestDevloopsTestWorkflowOptsIn(t *testing.T) {
 		t.Error("devloop's test.yml should let devci send runs to GitHub")
 	}
 }
+
+func TestRunPageShowsGitHubRuns(t *testing.T) {
+	var b strings.Builder
+	v := &runView{Job: Job{ID: 4, State: OnGitHub, GitHub: []string{"test.yml"},
+		GitHubRuns: []WorkflowRun{{File: "test.yml", State: "in_progress", URL: "https://github.com/panyam/fake/actions/runs/9"}}}}
+	if err := runPage.Execute(&b, v); err != nil {
+		t.Fatal(err)
+	}
+	want := `Sent to GitHub Actions: <a href="https://github.com/panyam/fake/actions/runs/9">test.yml</a> in_progress`
+	if !strings.Contains(b.String(), want) {
+		t.Errorf("run page lacks %q", want)
+	}
+	b.Reset()
+	v = &runView{Job: Job{ID: 5, State: Queued, StayLocal: "private repo; GitHub bills its Actions minutes"}}
+	if err := runPage.Execute(&b, v); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(b.String(), "Not sent to GitHub: private repo") {
+		t.Error("run page lacks why the run stayed local")
+	}
+}
