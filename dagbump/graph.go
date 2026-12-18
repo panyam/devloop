@@ -32,10 +32,19 @@ type Edge struct {
 	// ReplaceVersion is set when that replace names a version on its left
 	// side, so it only applies while the requirement stays at that version.
 	ReplaceVersion string
-	// PinsUnreleased is set when a Go requirement is a pseudo-version, such as a
-	// pin to an untagged commit by dagbump dev push. To must release
-	// before From can.
+	// PinsUnreleased is set when a requirement pins work To hasn't released:
+	// a Go pseudo-version, or a -dev prerelease, as dagbump dev push pins.
+	// To must release before From can.
 	PinsUnreleased bool
+}
+
+// IsDevVersion reports whether v is a -dev prerelease, such as v0.8.37-dev.2
+// or the npm spec 0.8.37-dev.2. dagbump dev push cuts these.
+func IsDevVersion(v string) bool {
+	if !strings.HasPrefix(v, "v") {
+		v = "v" + v
+	}
+	return semver.IsValid(v) && strings.HasPrefix(semver.Prerelease(v), "-dev.")
 }
 
 // ResolvesLocally reports whether a local replace still covers the edge once
@@ -146,7 +155,7 @@ func NewGraph(m *Manifest, projects []*Project) (*Graph, error) {
 						ReplaceVersion: mod.ReplaceVersions[req],
 					}
 					e.Lagging = e.Latest != "" && semver.Compare(e.Latest, e.Required) > 0
-					e.PinsUnreleased = module.IsPseudoVersion(e.Required)
+					e.PinsUnreleased = module.IsPseudoVersion(e.Required) || IsDevVersion(e.Required)
 					if e.LocalReplace != "" && e.Propagates && o.u.Project != p {
 						if e.ReplaceVersion != "" {
 							if pinned[o.u.Project.Name] == nil {
@@ -197,6 +206,7 @@ func NewGraph(m *Manifest, projects []*Project) (*Graph, error) {
 						e.Lagging = semver.Compare(e.Latest, have) > 0
 					}
 					e.Lagging = e.Lagging || peerLags
+					e.PinsUnreleased = IsDevVersion(d.Spec)
 					g.add(e)
 				}
 			}

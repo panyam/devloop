@@ -748,7 +748,11 @@ func (g *Graph) Release(u *Unit, r *Runner, opts ReleaseOptions) (*ReleasePlan, 
 	}
 	for _, e := range g.Deps[u] {
 		if e.PinsUnreleased {
-			return nil, fmt.Errorf("%s: %s requires %s %s, an untagged commit; release %s first (dagbump plan %s includes it)", u.Name, depFile(e), e.Module, e.Required, e.To.Name, u.Name)
+			what := "an untagged commit"
+			if IsDevVersion(e.Required) {
+				what = "a dev prerelease"
+			}
+			return nil, fmt.Errorf("%s: %s requires %s %s, %s; release %s first (dagbump plan %s includes it)", u.Name, depFile(e), e.Module, e.Required, what, e.To.Name, u.Name)
 		}
 	}
 	if opts.NextPatch {
