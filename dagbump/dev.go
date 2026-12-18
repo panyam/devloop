@@ -312,6 +312,15 @@ func (d *DevPlan) cloneLinks(target map[string]string, done map[string]bool) {
 	for _, l := range d.Npm {
 		add(l.Target)
 	}
+	// A refresh plans the entries this repo's dev on linked before, though
+	// they already point at the clone: Apply turns dev mode off first, and
+	// that restores them.
+	owned := map[string]bool{}
+	if s, err := ReadDevState(d.Project.Dir); err == nil && s != nil {
+		for _, n := range s.Npm {
+			owned[n.Path] = true
+		}
+	}
 	for i := 0; i < len(queue); i++ {
 		dir := queue[i]
 		root := cloneOf[dir]
@@ -324,7 +333,11 @@ func (d *DevPlan) cloneLinks(target map[string]string, done map[string]bool) {
 				continue
 			}
 			entry, _ := nearestEntry(dir, root, name)
-			if entry == "" || done[entry] || sameFolder(entry, to) {
+			if entry == "" || done[entry] {
+				continue
+			}
+			if sameFolder(entry, to) && !owned[entry] {
+				add(to)
 				continue
 			}
 			done[entry] = true
