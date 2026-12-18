@@ -376,3 +376,27 @@ func TestDevOnWarnsAboutASecondCopyOfAPeer(t *testing.T) {
 		t.Fatalf("warnings = %q, want only solid-js loading twice", got)
 	}
 }
+
+func TestDevWatchRunsEachLinkedPackagesWatchScript(t *testing.T) {
+	g := npmAppFixture(t, map[string]string{
+		"package.json": `{"name": "web", "private": true, "dependencies": {"@acme/kit": "^1.0.0"}}` + "\n",
+	})
+	web, kit := g.Project("web").Dir, g.Project("kit").Dir
+	must(t, os.MkdirAll(filepath.Join(web, "node_modules", "@acme", "kit"), 0o755))
+	plan, err := g.DevLinks("web", nil)
+	must(t, err)
+	_, err = plan.Apply(&Runner{Out: io.Discard})
+	must(t, err)
+
+	cmds, none, err := g.DevWatch(g.Project("web"))
+	must(t, err)
+	if len(cmds) != 0 || strings.Join(none, ",") != "@acme/kit" {
+		t.Fatalf("kit has no scripts: cmds = %+v, none = %v", cmds, none)
+	}
+	must(t, os.WriteFile(filepath.Join(kit, "package.json"), []byte(`{"name": "@acme/kit", "version": "1.0.0", "scripts": {"build": "tsup", "dev": "tsup --watch"}}`+"\n"), 0o644))
+	cmds, _, err = g.DevWatch(g.Project("web"))
+	must(t, err)
+	if len(cmds) != 1 || cmds[0].Command != "npm run dev" || cmds[0].Dir != kit {
+		t.Fatalf("cmds = %+v, want npm run dev in kit", cmds)
+	}
+}

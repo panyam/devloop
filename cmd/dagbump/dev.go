@@ -1,9 +1,16 @@
 package main
 
 import (
+	"bufio"
+	"context"
 	"fmt"
+	"io"
 	"os"
+	"os/exec"
+	"os/signal"
 	"strings"
+	"sync"
+	"syscall"
 
 	"github.com/panyam/devloop/dagbump"
 	"github.com/spf13/cobra"
@@ -22,7 +29,7 @@ tracked file changes.
 With no project, dev works on the repo holding the current folder, even when
 that is a worktree other than the manifest's clone.`,
 	}
-	c.AddCommand(devOnCmd(), devOffCmd(), devPushCmd(), devStatusCmd())
+	c.AddCommand(devOnCmd(), devOffCmd(), devPushCmd(), devStatusCmd(), devWatchCmd())
 	return c
 }
 
@@ -103,7 +110,7 @@ such as a feature worktree.`,
 				fmt.Printf("%s tracks go.work, so Go sees the links only with:\n  export GOWORK=%s/dev.go.work\n", name, plan.Project.Dir)
 			}
 			if len(plan.Npm) > 0 {
-				fmt.Println("npm links serve each clone's built output: run its build or watch script after a change")
+				fmt.Println("npm links serve each clone's built output; dagbump dev watch rebuilds it on change")
 			}
 			return nil
 		},
@@ -301,4 +308,79 @@ func printDevLinks(s *dagbump.DevState) error {
 		fmt.Fprintf(w, "%s\t%s\tnpm\tlinked\n", n.Package, dagbump.CompactPath(n.Target))
 	}
 	return w.Flush()
+}
+
+func devWatchCmd() *cobra.Command {
+	var dryRun bool
+	c := &cobra.Command{
+		Use:   "watch [project]",
+		Short: "Run each linked npm package's watch script until stopped",
+		Long: `A linked npm package serves the clone's built output, so the repo sees an edit
+only after the clone rebuilds. watch runs the first of each linked package's
+watch, dev and build:watch scripts, with each line prefixed by the package
+name, until Ctrl-C or SIGTERM. A devloop rule can run it:
+
+  - name: npm-links
+    commands: ["dagbump dev watch"]`,
+		Args: cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			g, name, err := devGraph(optArg(args))
+			if err != nil {
+				return err
+			}
+			cmds, none, err := g.DevWatch(g.Project(name))
+			if err != nil {
+				return err
+			}
+			for _, n := range none {
+				fmt.Printf("! %s has no watch, dev or build:watch script\n", n)
+			}
+			if len(cmds) == 0 {
+				return fmt.Errorf("no linked npm package to watch")
+			}
+			for _, w := range cmds {
+				fmt.Printf("(%s) $ %s\n", dagbump.CompactPath(w.Dir), w.Command)
+			}
+			if dryRun {
+				return nil
+			}
+			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+			defer stop()
+			var wg sync.WaitGroup
+			errs := make(chan error, len(cmds))
+			for _, w := range cmds {
+				wg.Add(1)
+				go func(w dagbump.WatchCmd) {
+					defer wg.Done()
+					if err := runPrefixed(ctx, w); err != nil && ctx.Err() == nil {
+						errs <- fmt.Errorf("%s: %w", w.Package, err)
+					}
+				}(w)
+			}
+			wg.Wait()
+			close(errs)
+			return <-errs
+		},
+	}
+	c.Flags().BoolVar(&dryRun, "dry-run", false, "print the commands only")
+	return c
+}
+
+// runPrefixed runs a watch command, prefixing each output line with the
+// package name.
+func runPrefixed(ctx context.Context, w dagbump.WatchCmd) error {
+	cmd := exec.CommandContext(ctx, "sh", "-c", w.Command)
+	cmd.Dir = w.Dir
+	ownGroup(cmd)
+	pr, pw := io.Pipe()
+	cmd.Stdout, cmd.Stderr = pw, pw
+	go func() {
+		sc := bufio.NewScanner(pr)
+		for sc.Scan() {
+			fmt.Printf("[%s] %s\n", w.Package, sc.Text())
+		}
+	}()
+	err := cmd.Run()
+	pw.Close()
+	return err
 }

@@ -898,3 +898,70 @@ func (g *Graph) DevPush(p *Project, r *Runner, opts DevPinOptions) (string, erro
 	}
 	return subject, r.Step(p.Dir, push)
 }
+
+// WatchCmd is a linked npm package's watch script, which rebuilds the output
+// the repo loads through the link.
+type WatchCmd struct {
+	Package string
+	Dir     string
+	Command string
+}
+
+// watchScripts are the scripts DevWatch looks for, in order.
+var watchScripts = []string{"watch", "dev", "build:watch"}
+
+// DevWatch lists the watch command of each npm package linked from the repo
+// at p, and names the packages that have no watch script.
+func (g *Graph) DevWatch(p *Project) ([]WatchCmd, []string, error) {
+	s, err := ReadDevState(p.Dir)
+	if err != nil {
+		return nil, nil, err
+	}
+	if s == nil {
+		return nil, nil, fmt.Errorf("%s is not in dev mode", p.Name)
+	}
+	manager := map[string]string{}
+	for _, l := range s.Links {
+		if q := g.Project(l.Project); q != nil {
+			for _, n := range q.Npm {
+				manager[n.Name] = n.Manager
+			}
+		}
+	}
+	var cmds []WatchCmd
+	var none []string
+	seen := map[string]bool{}
+	for _, n := range s.Npm {
+		if seen[n.Target] {
+			continue
+		}
+		seen[n.Target] = true
+		data, err := os.ReadFile(filepath.Join(n.Target, "package.json"))
+		if err != nil {
+			return nil, nil, err
+		}
+		var pj struct {
+			Scripts map[string]string `json:"scripts"`
+		}
+		if err := json.Unmarshal(data, &pj); err != nil {
+			return nil, nil, fmt.Errorf("%s: %w", CompactPath(n.Target), err)
+		}
+		script := ""
+		for _, name := range watchScripts {
+			if pj.Scripts[name] != "" {
+				script = name
+				break
+			}
+		}
+		if script == "" {
+			none = append(none, n.Package)
+			continue
+		}
+		mgr := manager[n.Package]
+		if mgr == "" {
+			mgr = "npm"
+		}
+		cmds = append(cmds, WatchCmd{Package: n.Package, Dir: n.Target, Command: mgr + " run " + script})
+	}
+	return cmds, none, nil
+}
