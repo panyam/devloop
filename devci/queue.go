@@ -93,6 +93,16 @@ type Job struct {
 	SARIFErr string   `json:"sarif_err,omitempty"`
 }
 
+// WorkflowRun is one GitHub Actions run of a workflow.
+type WorkflowRun struct {
+	ID   int64  `json:"id"`
+	File string `json:"file"` // the workflow's file name under .github/workflows
+	// State is queued or in_progress while it runs, then its conclusion, such as success.
+	State   string    `json:"state"`
+	URL     string    `json:"url"`
+	Created time.Time `json:"created"`
+}
+
 // Done reports whether the job has finished, one way or another.
 func (j *Job) Done() bool {
 	return j.State != Waiting && j.State != Queued && j.State != Running
@@ -110,6 +120,13 @@ type GitHub interface {
 	BranchHead(repo, branch string) (string, error)
 	// Dispatch starts a workflow_dispatch run of the workflow file on ref.
 	Dispatch(repo, workflow, ref string) error
+	// Public reports whether the repo is public. GitHub bills only a private repo's Actions
+	// minutes.
+	Public(repo string) (bool, error)
+	// WorkflowRuns returns the workflow_dispatch runs GitHub has for sha, newest first.
+	WorkflowRuns(repo, sha string) ([]WorkflowRun, error)
+	// CancelRun cancels a workflow run.
+	CancelRun(repo string, id int64) error
 	// Variable returns the repo's Actions variable name, such as CI_MODE, empty when it's unset.
 	Variable(repo, name string) (string, error)
 	// UploadSARIF sends a SARIF file to code scanning for sha on ref.

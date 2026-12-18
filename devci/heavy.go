@@ -36,16 +36,16 @@ var (
 	publishSigns = regexp.MustCompile(`(?m)^\s*(pages|id-token|packages|contents):\s*write\b|^\s*push:\s*["']?true\b|npm publish|docker push|actions/deploy-pages|peaceiris/actions-gh-pages|npm-publish\.yml`)
 )
 
-// heavyWorkflow reads one workflow file and reports whether it's a release workflow that can be
-// dispatched. It reads only the top-level `on:` block, in block or flow style.
-func heavyWorkflow(file, body string) (HeavyWorkflow, bool) {
-	w := HeavyWorkflow{File: file, Name: strings.TrimSuffix(file, path.Ext(file))}
+// workflowOn reads a workflow file's name and the triggers in its top-level `on:` block, in
+// block or flow style. The name defaults to the file name without its extension.
+func workflowOn(file, body string) (string, map[string]bool) {
+	name := strings.TrimSuffix(file, path.Ext(file))
 	triggers := map[string]bool{}
 	in := false
 	for _, line := range strings.Split(body, "\n") {
 		line = strings.TrimRight(line, "\r")
 		if m := nameLine.FindStringSubmatch(line); m != nil {
-			w.Name = strings.Trim(m[1], `"'`)
+			name = strings.Trim(m[1], `"'`)
 		}
 		if m := onLine.FindStringSubmatch(line); m != nil {
 			in = true
@@ -66,6 +66,14 @@ func heavyWorkflow(file, body string) (HeavyWorkflow, bool) {
 			triggers[m[1]] = true
 		}
 	}
+	return name, triggers
+}
+
+// heavyWorkflow reads one workflow file and reports whether it's a release workflow that can be
+// dispatched.
+func heavyWorkflow(file, body string) (HeavyWorkflow, bool) {
+	name, triggers := workflowOn(file, body)
+	w := HeavyWorkflow{File: file, Name: name}
 	if !triggers["release"] || !triggers["workflow_dispatch"] {
 		return w, false
 	}

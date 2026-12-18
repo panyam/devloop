@@ -33,6 +33,28 @@ type fakeGH struct {
 	opened     []string       // "<head> -> <base>: <title> | <body>"
 	created    int
 	edited     int
+	private    map[string]bool          // repos Public answers false for
+	runs       map[string][]WorkflowRun // sha -> what WorkflowRuns returns
+	cancelled  []int64                  // runs CancelRun was called on
+}
+
+func (f *fakeGH) Public(repo string) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return !f.private[repo], nil
+}
+
+func (f *fakeGH) WorkflowRuns(_, sha string) ([]WorkflowRun, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]WorkflowRun{}, f.runs[sha]...), nil
+}
+
+func (f *fakeGH) CancelRun(_ string, id int64) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.cancelled = append(f.cancelled, id)
+	return nil
 }
 
 func (f *fakeGH) UploadSARIF(_, sha, ref, path string) error {
