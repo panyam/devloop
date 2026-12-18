@@ -23,6 +23,7 @@ const (
 	Waiting    = "waiting" // for GitHub to have the commit
 	Queued     = "queued"  // for a free worker
 	Running    = "running"
+	OnGitHub   = "github" // sent to GitHub Actions while the queue was full; see overflow.go
 	Passed     = "passed"
 	Failed     = "failed"
 	Superseded = "superseded" // a newer push to the same branch replaced it
@@ -88,14 +89,36 @@ type Job struct {
 	// CheckRun is the job's check run on GitHub, when an App is set (see startCheck).
 	CheckRun int64  `json:"check_run,omitempty"`
 	CheckErr string `json:"check_err,omitempty"`
+	// QueuedAt is when the run last became queued, for the overflow wait.
+	QueuedAt time.Time `json:"queued_at,omitzero"`
+	// Sent is when devci sent the run to GitHub Actions, and GitHub the workflow files it
+	// dispatched. GitHubRuns are the runs GitHub started for them (see overflow.go).
+	Sent       time.Time     `json:"sent,omitzero"`
+	GitHub     []string      `json:"github,omitempty"`
+	GitHubRuns []WorkflowRun `json:"github_runs,omitempty"`
+	// StayLocal says why devci kept a run that waited past the overflow wait, such as a
+	// private repo. devci doesn't try that run again.
+	StayLocal string `json:"stay_local,omitempty"`
+	// Cancelled is set once devci cancelled a superseded run's GitHub runs.
+	Cancelled bool `json:"cancelled,omitempty"`
 	// SARIF lists the code-scanning results a heavy job uploaded (see uploadSARIF).
 	SARIF    []string `json:"sarif,omitempty"`
 	SARIFErr string   `json:"sarif_err,omitempty"`
 }
 
+// WorkflowRun is one GitHub Actions run of a workflow.
+type WorkflowRun struct {
+	ID   int64  `json:"id"`
+	File string `json:"file"` // the workflow's file name under .github/workflows
+	// State is queued or in_progress while it runs, then its conclusion, such as success.
+	State   string    `json:"state"`
+	URL     string    `json:"url"`
+	Created time.Time `json:"created"`
+}
+
 // Done reports whether the job has finished, one way or another.
 func (j *Job) Done() bool {
-	return j.State != Waiting && j.State != Queued && j.State != Running
+	return j.State != Waiting && j.State != Queued && j.State != Running && j.State != OnGitHub
 }
 
 // GitHub is the part of GitHub the queue talks to. GH implements it with the gh CLI.
@@ -110,6 +133,13 @@ type GitHub interface {
 	BranchHead(repo, branch string) (string, error)
 	// Dispatch starts a workflow_dispatch run of the workflow file on ref.
 	Dispatch(repo, workflow, ref string) error
+	// Public reports whether the repo is public. GitHub bills only a private repo's Actions
+	// minutes.
+	Public(repo string) (bool, error)
+	// WorkflowRuns returns the workflow_dispatch runs GitHub has for sha, newest first.
+	WorkflowRuns(repo, sha string) ([]WorkflowRun, error)
+	// CancelRun cancels a workflow run.
+	CancelRun(repo string, id int64) error
 	// Variable returns the repo's Actions variable name, such as CI_MODE, empty when it's unset.
 	Variable(repo, name string) (string, error)
 	// UploadSARIF sends a SARIF file to code scanning for sha on ref.
@@ -179,6 +209,11 @@ type Options struct {
 	// URL is where the dashboard answers, for check runs' details links; default
 	// http://localci:7317.
 	URL string
+	// OverflowAfter is how long a push run may wait for a worker before devci sends it to
+	// GitHub Actions. Zero keeps every run local.
+	OverflowAfter time.Duration
+	// OverflowEvery is how often devci looks for runs to send and follows sent ones; default 30s.
+	OverflowEvery time.Duration
 	// GitHubAPI is GitHub's REST API root for the App setup; default https://api.github.com.
 	GitHubAPI string
 }
@@ -235,6 +270,9 @@ func New(opts Options, gh GitHub) (*Queue, error) {
 	}
 	if opts.Poll <= 0 {
 		opts.Poll = 5 * time.Second
+	}
+	if opts.OverflowEvery <= 0 {
+		opts.OverflowEvery = 30 * time.Second
 	}
 	if len(opts.RunnerRoots) == 0 {
 		cache := os.Getenv("XDG_CACHE_HOME")
@@ -296,7 +334,8 @@ func (q *Queue) Start(ctx context.Context) {
 	q.mu.Lock()
 	var again []*Job
 	for _, j := range q.jobs {
-		if !j.Done() {
+		// A run on GitHub stays there, and the overflow loop follows it.
+		if !j.Done() && j.State != OnGitHub {
 			j.State, j.Started = Waiting, time.Time{}
 			again = append(again, j)
 		}
@@ -305,6 +344,8 @@ func (q *Queue) Start(ctx context.Context) {
 	for _, j := range again {
 		q.land(ctx, j)
 	}
+	q.wg.Add(1)
+	go q.overflowLoop(ctx)
 	q.wg.Add(1)
 	go func() {
 		defer q.wg.Done()
@@ -462,6 +503,9 @@ func (q *Queue) land(ctx context.Context, j *Job) {
 		if !q.setState(j, Waiting, Queued) {
 			return
 		}
+		q.mu.Lock()
+		j.QueuedAt = time.Now()
+		q.mu.Unlock()
 		q.post(j, "pending", "queued on "+q.opts.Host)
 		q.link(j)
 		if j.Kind == KindHeavy {

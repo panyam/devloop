@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path"
 	"slices"
 	"sort"
 	"strings"
@@ -131,6 +132,51 @@ func (GH) Dispatch(repo, workflow, ref string) error {
 		return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(out)))
 	}
 	return nil
+}
+
+// Public reads the repo's visibility.
+func (g GH) Public(repo string) (bool, error) {
+	var r struct {
+		Private bool `json:"private"`
+	}
+	if err := g.json(&r, "Repo", repo, "repos/"+repo); err != nil {
+		return false, err
+	}
+	return !r.Private, nil
+}
+
+// WorkflowRuns reads the workflow_dispatch runs on sha.
+func (g GH) WorkflowRuns(repo, sha string) ([]WorkflowRun, error) {
+	var r struct {
+		Runs []struct {
+			ID         int64     `json:"id"`
+			Path       string    `json:"path"`
+			Status     string    `json:"status"`
+			Conclusion string    `json:"conclusion"`
+			URL        string    `json:"html_url"`
+			Created    time.Time `json:"created_at"`
+		} `json:"workflow_runs"`
+	}
+	if err := g.json(&r, "WorkflowRuns", repo, "repos/"+repo+"/actions/runs?event=workflow_dispatch&per_page=100&head_sha="+sha); err != nil {
+		return nil, err
+	}
+	var out []WorkflowRun
+	for _, x := range r.Runs {
+		state := x.Status
+		if x.Status == "completed" {
+			state = x.Conclusion
+		}
+		out = append(out, WorkflowRun{ID: x.ID, File: path.Base(x.Path), State: state, URL: x.URL, Created: x.Created})
+	}
+	return out, nil
+}
+
+// CancelRun cancels a workflow run.
+func (g GH) CancelRun(repo string, id int64) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	_, err := g.api(ctx, "CancelRun", repo, false, nil, "-X", "POST", fmt.Sprintf("repos/%s/actions/runs/%d/cancel", repo, id))
+	return err
 }
 
 // Mode reads the repo's CI_MODE variable. A repo without one answers 404, which is github mode.

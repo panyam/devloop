@@ -593,7 +593,7 @@ var funcs = template.FuncMap{
 	},
 	// rank orders states for sorting by urgency: failures, then work in progress, then the rest.
 	"rank": func(state string) int {
-		return map[string]int{Failed: 0, Errored: 1, Running: 2, Queued: 3, Waiting: 4, Passed: 5, Skipped: 6, Superseded: 7}[state]
+		return map[string]int{Failed: 0, Errored: 1, Running: 2, OnGitHub: 2, Queued: 3, Waiting: 4, Passed: 5, Skipped: 6, Superseded: 7}[state]
 	},
 	"took": func(j Job) string {
 		switch {
@@ -615,7 +615,7 @@ pre.tail{max-height:20em}summary{cursor:pointer;color:#555}
 .passed,.check-success,.pr-merged{color:#176f2c}.check-failure,.check-cancelled,.check-timed_out,.check-error{color:#b42318}
 .check-queued,.check-in_progress,.check-pending,.pr-open{color:#8a6100}.check-skipped,.check-neutral,.pr-closed{color:#777}
 .kind{font-size:11px;padding:0 .3rem;border:1px solid #aaa;border-radius:3px;color:#555}.skipped{color:#777}.watched{color:#555}
-.passed{color:#176f2c}.failed,.error{color:#b42318}.running,.queued,.waiting{color:#8a6100}.superseded{color:#777}
+.passed{color:#176f2c}.failed,.error{color:#b42318}.running,.github,.queued,.waiting{color:#8a6100}.superseded{color:#777}
 </style>`
 
 var listPage = template.Must(template.New("list").Funcs(funcs).Parse(`{{define "tags"}}{{range rootTags .}}<code>{{.}}</code> {{end}}{{with moduleTags .}}<span class="more" title="{{join . ", "}}">+{{len .}} module tags</span>{{end}}{{end}}<!DOCTYPE html>
@@ -723,7 +723,7 @@ button.open-pr{font-size:12px;padding:.05rem .45rem;border:1px solid #1f6feb;col
 #runs tbody tr:nth-child(even){background:#fcfcfd}#runs tbody tr:hover{background:#f3f7ff}
 #runs tbody tr:last-child td{border-bottom:none}
 .pill{display:inline-block;padding:.05rem .5rem;border-radius:999px;font-size:12px;font-weight:600;background:#eee}
-.pill.passed{background:#e3f4e8}.pill.failed,.pill.error{background:#fde8e6}.pill.running,.pill.queued,.pill.waiting{background:#fff3d6}
+.pill.passed{background:#e3f4e8}.pill.failed,.pill.error{background:#fde8e6}.pill.running,.pill.github,.pill.queued,.pill.waiting{background:#fff3d6}
 .pill.skipped,.pill.superseded{background:#f0f0f0}
 </style>`
 
@@ -767,6 +767,8 @@ var runPage = template.Must(template.New("run").Funcs(funcs).Funcs(template.Func
 <p>Branch <code>{{.Branch}}</code>, <span id="state" class="{{.State}}">{{.State}}</span>
 {{if .SupersededBy}}by <code>{{short .SupersededBy}}</code>{{end}} {{if .Err}}: {{.Err}}{{end}}
 {{if .Done}} <button id="rerun">Re-run</button> <span id="rerun-result"></span>{{end}}</p>
+{{if .GitHub}}<p id="github">Sent to GitHub Actions:{{range .GitHubRuns}} <a href="{{.URL}}">{{.File}}</a> {{.State}}{{else}} waiting for GitHub to start {{range .GitHub}}{{.}} {{end}}{{end}}</p>{{end}}
+{{if .StayLocal}}<p id="stay-local">Not sent to GitHub: {{.StayLocal}}</p>{{end}}
 <div id="run">
 <nav id="side">
 <a href="#summary" data-pane="summary">Summary</a>
