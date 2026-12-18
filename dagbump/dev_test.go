@@ -322,3 +322,31 @@ func TestDevReleaseSeedsTheMovedClones(t *testing.T) {
 		}
 	}
 }
+
+func TestDevPinPinsAMovedCloneBeforeItsUsers(t *testing.T) {
+	g, mid := devPinFixture(t, false, true)
+	base := g.Project("base").Dir
+	commitFile(t, base, "b.go", "feat: change mid needs")
+	sh(t, base, "git push -q origin main")
+	sh(t, mid, "git push -q origin main")
+	baseHead, _ := git(base, "rev-parse", "HEAD")
+	out := &strings.Builder{}
+	_, err := g.DevPin(g.Project("app"), &Runner{DryRun: true, Out: out}, DevPinOptions{})
+	must(t, err)
+	steps := out.String()
+	order := []string{
+		"pin mid",
+		"go get example.com/base@" + baseHead,
+		"git push",
+		"pin app",
+		"go get example.com/mid@<mid HEAD after its pin>",
+	}
+	at := 0
+	for _, want := range order {
+		i := strings.Index(steps[at:], want)
+		if i < 0 {
+			t.Fatalf("steps lack %q after offset %d:\n%s", want, at, steps)
+		}
+		at += i + len(want)
+	}
+}

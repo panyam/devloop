@@ -209,6 +209,10 @@ plan and release treat as needing a release first. The commit is "Pin dev
 deps". The dev links stay, so CI builds the pins while you keep building the
 clones.
 
+When one picked clone requires another, dev push pins the requiring clone
+first, in its own repo, with its own "Pin dev deps" commit and a push. Its
+users then pin to that new HEAD.
+
 It refuses when the repo has uncommitted changes, when a linked clone has
 uncommitted changes or an unpushed HEAD, and when a linked npm package has
 commits since its last release. npm links pin only to releases.`,

@@ -539,29 +539,24 @@ func (g *Graph) DevPin(p *Project, r *Runner, opts DevPinOptions) (string, error
 	if p.Dirty {
 		return "", fmt.Errorf("%s has uncommitted changes; commit them first, so the pin commit holds only the pins", p.Name)
 	}
-	r.Env, r.Base = g.goEnv(), p.Dir
-
 	picked, err := s.Picked(opts)
 	if err != nil {
 		return "", fmt.Errorf("%s: %w", p.Name, err)
 	}
+	var links []*DevLink
 	byModule := map[string]*DevLink{}
 	for _, l := range s.Links {
 		if !picked[l.Project] {
 			continue
 		}
+		links = append(links, l)
 		for mod := range l.Modules {
 			byModule[mod] = l
 		}
 	}
 	var problems []string
-	heads := map[*DevLink]string{}
-	checked := map[*DevLink]bool{}
-	check := func(l *DevLink) {
-		if checked[l] {
-			return
-		}
-		checked[l] = true
+	heads := map[string]string{}
+	for _, l := range links {
 		head, dirty, pushed, err := DevLinkHealth(l.Dir)
 		switch {
 		case err != nil:
@@ -571,53 +566,87 @@ func (g *Graph) DevPin(p *Project, r *Runner, opts DevPinOptions) (string, error
 		case !pushed:
 			problems = append(problems, fmt.Sprintf("%s (%s): push HEAD %s first", l.Project, CompactPath(l.Dir), head[:12]))
 		default:
-			heads[l] = head
-		}
-	}
-	type pin struct{ dir, mod, head, project string }
-	var pins []pin
-	for _, m := range p.Modules {
-		for _, req := range sortedKeys(m.Requires) {
-			l := byModule[req]
-			if l == nil {
-				continue
-			}
-			check(l)
-			head := heads[l]
-			if head == "" || pinnedAt(l, req, m.Requires[req], g) == head {
-				continue
-			}
-			pins = append(pins, pin{m.Dir, req, head, l.Project})
-		}
-	}
-	var pickedLinks []*DevLink
-	for _, l := range s.Links {
-		if picked[l.Project] {
-			pickedLinks = append(pickedLinks, l)
+			heads[l.Project] = head
 		}
 	}
 	for _, n := range s.Npm {
-		if msg := g.npmUnreleased(n, pickedLinks); msg != "" {
+		if msg := g.npmUnreleased(n, links); msg != "" {
 			problems = append(problems, msg)
 		}
 	}
 	if len(problems) > 0 {
 		return "", fmt.Errorf("can't pin %s:\n  %s", p.Name, strings.Join(problems, "\n  "))
 	}
-	if len(pins) == 0 {
+	r.Env = g.goEnv()
+
+	// A picked clone that requires another picked clone gets pinned, and
+	// pushed, before its users, so they pin to a HEAD whose go.mod builds
+	// in CI.
+	for _, l := range g.pinOrder(links) {
+		q := g.projectAt(l)
+		if q == nil {
+			continue
+		}
+		subject, err := g.pinRepo(q, l.Project, byModule, heads, r)
+		if err != nil || subject == "" {
+			if err != nil {
+				return "", err
+			}
+			continue
+		}
+		if err := r.Step(l.Dir, "git push"); err != nil {
+			return "", err
+		}
+		if r.DryRun {
+			heads[l.Project] = "<" + l.Project + " HEAD after its pin>"
+		} else if heads[l.Project], err = git(l.Dir, "rev-parse", "HEAD"); err != nil {
+			return "", err
+		}
+	}
+	subject, err := g.pinRepo(p, p.Name, byModule, heads, r)
+	if err != nil {
+		return "", err
+	}
+	if subject == "" {
 		r.Note("%s: nothing to pin; no picked clone has moved past the require", p.Name)
+	}
+	return subject, nil
+}
+
+// pinRepo pins q's requires on the modules of picked clones other than q
+// itself to their heads, tidies and commits. It returns "" when nothing
+// moved.
+func (g *Graph) pinRepo(q *Project, self string, byModule map[string]*DevLink, heads map[string]string, r *Runner) (string, error) {
+	type pin struct{ dir, mod, head, project string }
+	var pins []pin
+	for _, m := range q.Modules {
+		for _, req := range sortedKeys(m.Requires) {
+			l := byModule[req]
+			if l == nil || l.Project == self || pinnedAt(l, req, m.Requires[req], g) == heads[l.Project] {
+				continue
+			}
+			pins = append(pins, pin{m.Dir, req, heads[l.Project], l.Project})
+		}
+	}
+	if len(pins) == 0 {
 		return "", nil
 	}
+	r.Base = q.Dir
+	r.Note("pin %s (%s)", self, CompactPath(q.Dir))
 	touched := map[string]bool{}
 	pinned := map[string]string{}
 	for _, pn := range pins {
-		if err := r.Step(filepath.Join(p.Dir, pn.dir), fmt.Sprintf("go get %s@%s", pn.mod, pn.head)); err != nil {
+		if err := r.Step(filepath.Join(q.Dir, pn.dir), fmt.Sprintf("go get %s@%s", pn.mod, pn.head)); err != nil {
 			return "", err
 		}
 		touched[pn.dir] = true
-		pinned[pn.project] = pn.head[:12]
+		short := pn.head
+		if len(short) > 12 {
+			short = short[:12]
+		}
+		pinned[pn.project] = short
 	}
-	if err := tidy(p, r, touched); err != nil {
+	if err := tidy(q, r, touched); err != nil {
 		return "", err
 	}
 	subject := "Pin dev deps"
@@ -626,10 +655,62 @@ func (g *Graph) DevPin(p *Project, r *Runner, opts DevPinOptions) (string, error
 		body = append(body, name+" "+pinned[name])
 	}
 	cmd := fmt.Sprintf("git add -u && git commit -q -m %s -m %s", shellQuote(subject), shellQuote(strings.Join(body, "\n")))
-	if err := r.Step(p.Dir, cmd); err != nil {
+	if err := r.Step(q.Dir, cmd); err != nil {
 		return "", err
 	}
 	return subject, nil
+}
+
+// pinOrder sorts links so each comes after the links it depends on.
+func (g *Graph) pinOrder(links []*DevLink) []*DevLink {
+	byName := map[string]*DevLink{}
+	set := map[*Unit]bool{}
+	for _, l := range links {
+		byName[l.Project] = l
+		if q := g.Project(l.Project); q != nil {
+			for _, u := range q.Units {
+				set[u] = true
+			}
+		}
+	}
+	waves, err := g.Waves(set)
+	if err != nil {
+		return links
+	}
+	var out []*DevLink
+	seen := map[string]bool{}
+	for _, wave := range waves {
+		for _, u := range wave {
+			if name := u.Project.Name; !seen[name] && byName[name] != nil {
+				seen[name] = true
+				out = append(out, byName[name])
+			}
+		}
+	}
+	for _, l := range links {
+		if !seen[l.Project] {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+// projectAt is the linked project as loaded from the link's clone, which
+// differs from the manifest's clone when dev on had --to.
+func (g *Graph) projectAt(l *DevLink) *Project {
+	q := g.Project(l.Project)
+	if q == nil || q.Dir == l.Dir {
+		return q
+	}
+	spec := *q.Spec
+	spec.Path = l.Dir
+	var ignorePaths []string
+	tools := ToolsConfig{}
+	var hosts map[string]HostConfig
+	if g.Manifest != nil {
+		ignorePaths, tools, hosts = g.Manifest.IgnorePaths, g.Manifest.Tools, g.Manifest.Hosts
+	}
+	return LoadProject(&spec, nil, ignorePaths, tools, hosts)
 }
 
 // Picked says, for each linked project, whether opts picks it: the named
