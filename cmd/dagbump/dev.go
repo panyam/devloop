@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"sort"
 	"strings"
 	"sync"
 	"syscall"
@@ -31,7 +32,7 @@ tracked file changes.
 With no project, dev works on the repo holding the current folder, even when
 that is a worktree other than the manifest's clone.`,
 	}
-	c.AddCommand(devOnCmd(), devOffCmd(), devPushCmd(), devReleaseCmd(), devCheckCmd(), devStatusCmd(), devWatchCmd())
+	c.AddCommand(devOnCmd(), devOffCmd(), devPushCmd(), devTagCmd(), devReleaseCmd(), devCheckCmd(), devStatusCmd(), devWatchCmd())
 	return c
 }
 
@@ -282,7 +283,7 @@ func devPushCmd() *cobra.Command {
 	var opts dagbump.DevPinOptions
 	c := &cobra.Command{
 		Use:   "push [project]",
-		Short: "Pin Go requires to the linked clones' pushed HEADs, commit, and push",
+		Short: "Push moved clones' branches, pin the repo's requires to them, commit, and push",
 		Long: `It pins the clones whose HEAD moved since dev on, which are the ones changed
 for this work. --only names the clones to pin, and --all pins every link.
 
@@ -304,8 +305,13 @@ under the dev dist-tag, from dagbump or from the repo's workflow. The repo
 then pins the exact version, and its Go requires on that unit pin to the
 same tag. dev push waits up to --wait for npm to serve it.
 
-It refuses when the repo has uncommitted changes, and when a linked clone has
-uncommitted changes or an unpushed HEAD.`,
+First it pushes each picked clone whose HEAD is on no remote branch, when the
+clone is on a branch other than its default, such as the dev/<repo>-<branch>
+branch of a worktree dev on made. It refuses when the repo has uncommitted
+changes, and when a picked clone has uncommitted changes, or an unpushed HEAD
+on its default branch or detached.
+
+dagbump push is the same command.`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			g, name, err := devGraph(optArg(args))
@@ -643,4 +649,45 @@ above the repo are left for a later sweep. Dev mode is still on afterwards.
 	c.Flags().StringVar(&agent, "agent", "", "fill bump and notes with this agent, as dagbump notes --agent does")
 	pinFlags(c, &pinOpts)
 	return c
+}
+
+func devTagCmd() *cobra.Command {
+	var dryRun bool
+	c := &cobra.Command{
+		Use:   "tag [project]",
+		Short: "Tag a repo in dev mode as a -dev prerelease over its pinned clones",
+		Long: `Cuts the next patch's -dev.N prerelease of each lib unit of the repo, such as
+v0.9.10-dev.1 after v0.9.9, over the pins dagbump push committed. The release
+commit goes on a detached HEAD, only its tag is pushed, and npm gets the
+version under the dev dist-tag, so latest doesn't move. A dependent can
+require the dev version to test the change before anything releases.
+
+It refuses until dagbump dev check passes, and when the repo has uncommitted
+changes or an unpushed HEAD. dagbump release and dagbump apply make the
+regular releases.`,
+		Args: cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			g, name, err := devGraph(optArg(args))
+			if err != nil {
+				return err
+			}
+			fmt.Printf("dev tag %s\n", name)
+			vers, err := g.DevTag(g.Project(name), &dagbump.Runner{DryRun: dryRun, Out: os.Stdout})
+			for _, u := range sortedNames(vers) {
+				fmt.Printf("tagged %s %s\n", u, vers[u])
+			}
+			return err
+		},
+	}
+	c.Flags().BoolVar(&dryRun, "dry-run", false, "print the steps only")
+	return c
+}
+
+func sortedNames(m map[string]string) []string {
+	var out []string
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
 }

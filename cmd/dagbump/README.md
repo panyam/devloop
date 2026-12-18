@@ -655,6 +655,7 @@ dagbump dev on --to goapplib=../gal-x   # link goapplib to a feature worktree in
 dagbump dev status                      # each link: HEAD, moved, uncommitted, pushed
 dagbump dev watch                       # run each linked npm package's watch script
 dagbump dev push                        # pin moved clones' pushed HEADs, commit, push
+dagbump dev tag                         # tag agni vX.Y.Z-dev.N over those pins
 dagbump dev check                       # what the pre-push hook runs; fails until dev push
 dagbump dev release --agent '<cmd>' --yes  # land the work on main, release up to agni
 dagbump dev off --release               # unlink and write a plan up to agni
@@ -719,9 +720,15 @@ work as before. A seed above the repo, such as `plan agni` in chakra, also plans
 `dev push` makes the pushed branch build in CI without the links. It pins the Go requires on
 each clone whose HEAD moved since `dev on` to that HEAD with `go get`, tidies, commits
 `Pin dev deps`, and pushes. A HEAD at a tag pins to the tag, and an untagged HEAD pins to a
-pseudo-version. `--only goapplib` pins only the clones it lists, and `--all` pins every link. It refuses
-when the repo or a picked clone has uncommitted changes, or when a picked clone's HEAD is on no
-remote branch. `dev off --pin` pins without pushing, then unlinks.
+pseudo-version. `--only goapplib` pins only the clones it lists, and `--all` pins every link.
+`dagbump push` runs the same command.
+
+`dev push` first pushes each picked clone with a HEAD on no remote branch, when the clone is on a
+branch other than its default. Say goapplib's change sits in `goapplib/dev-agni-main`, the worktree `dev on`
+made for agni. `dev push` runs `git push -u origin dev/agni-main` there, then pins agni to that
+HEAD. It refuses when the repo or a picked clone has uncommitted changes, and when a picked
+clone's unpushed HEAD is detached or on its default branch: a push to main skips the repo's
+review, so that push is yours. `dev off --pin` pins without pushing, then unlinks.
 
 A picked npm package with commits since its last release gets a dev prerelease. Say goapplib
 is at v0.8.36 and origin already has v0.8.37-dev.1. `dev push` cuts v0.8.37-dev.2:
@@ -738,6 +745,12 @@ is at v0.8.36 and origin already has v0.8.37-dev.1. `dev push` cuts v0.8.37-dev.
 
 A dev tag pins the commit it was cut from. Once goapplib moves past it, the next `dev push`
 cuts v0.8.37-dev.3.
+
+`dev tag` cuts the same kind of prerelease of the repo itself. Say agni is at v0.21.0 and `dev
+push` has pinned goapplib's pseudo-version. `dev tag` tags agni v0.21.1-dev.1 on a detached
+commit, pushes only the tag, and publishes any npm package under `dev`. A dependent can require
+it to try the change before anything releases. It refuses until `dev check` passes, and when
+agni has uncommitted changes or an unpushed HEAD.
 
 `dev on` also makes the clone's pre-push hook run `dagbump dev check`. Say you commit in
 goapplib and run a plain `git push` in agni. The check fails, lists goapplib and the steps `dev
