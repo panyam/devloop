@@ -1,5 +1,26 @@
 # Devloop Release Notes
 
+## [v0.9.0] - 2026-12-17
+
+This release adds dagbump dev mode. A repo can build against local clones of the projects it depends on, so a change in a library shows up without tagging and releasing it first. It also stops a watched binary from restarting its own rule on macOS.
+
+Added
+- `dagbump dev on` links a repo to the local clone of every manifest project below it. Go links go in an untracked go.work, or dev.go.work when the repo tracks its own. npm links replace the installed node_modules entries. No tracked file changes. `--to name=folder` links one project to another worktree (issue 128, PR 129).
+- `dagbump dev off` removes the links, and `dagbump dev status` shows each linked clone's HEAD, and whether it moved, has uncommitted changes, or is pushed (PR 129).
+- `dagbump dev push` pins the Go requires on clones that moved since dev on to their pushed HEADs, commits "Pin dev deps" and pushes. When one picked clone requires another, it pins and pushes the requiring clone first. `--only` and `--all` pick the clones. `dagbump dev off --pin` pins without pushing (PR 129).
+- `dagbump dev off --release` writes a plan that releases the moved clones up to the repo (PR 129).
+- `dagbump plan --to <project>` keeps a plan to that project and what it depends on, leaving other dependents out (PR 129).
+- `dagbump dev watch` runs each linked npm package's watch, dev or build:watch script until stopped (issue 130, PR 129).
+- `dagbump dev on` warns when the repo and a linked clone would load two copies of a peer such as solid-js (issue 130, PR 129).
+- devloop sets GOWORK for rule commands when it finds a dev.go.work between the project root and the git root (issue 130, PR 129).
+
+Changed
+- `dagbump release` refuses a unit that requires a pseudo-version of a manifest module, and `dagbump plan` releases that module first (PR 129).
+- `dagbump apply` runs each project in the clone its plan was written from, when that differs from the manifest's (issue 130, PR 129).
+
+Fixed
+- On macOS, running a watched binary or reading a watched source no longer triggers its rule. A chmod-only event counts only when the file's modification time moved, so touch still triggers (issue 126, PR 127).
+
 ## [v0.8.16] - 2026-12-14
 
 This release adds ciaffected. A repo can use it to run only the CI groups and Go packages a change touches. agni pins it by tag for panyam/agni#2544.
