@@ -30,8 +30,11 @@ Maintained by /checkpoint: one thread per branch, pruned when the branch merges.
   tsappkit-dock bump in notations, dirty clones diffpp, excaliframe and
   lilbattle. declaire's plan unit stays `failed` until it's in `GOPRIVATE`.
 - dagbump follow-ups: #79, #81, #82, #83, #84, #90. Older P3: #61, #63, #67, #73, #94.
-- This run: merged #141 and #142 (part of #140), and `dagbump plan` now warns about npm
-  versions an update needs that npm doesn't serve (c48f8b3).
+- PR 144 closed #143: `apply` runs each unit in a clean worktree beside the clone
+  (`<repo>/dagbump-apply`), resumes a release whose push failed, skips the proxy wait for a
+  private repo, and keeps going past a failure. No live cascade has used it yet; watch the first
+  npm unit (a fresh tree has no `node_modules` beyond what the update installs) and PR mode.
+- This run: merged PR 144 (closes #143).
 
 ## Across threads
 
