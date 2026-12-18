@@ -157,8 +157,11 @@ type ReleaseInfo struct {
 
 // Options configure a Queue. Zero values take the defaults.
 type Options struct {
-	Root     string        // holds state.json, logs/ and wt/; required
-	Workers  int           // runs at once; default 3
+	Root    string // holds state.json, logs/ and wt/; required
+	Workers int    // runs at once; default 3
+	// PerRepo is how many of those one repo may hold, so one repo's runs can't fill every
+	// worker. The default is half of Workers, rounded up.
+	PerRepo  int
 	LandWait time.Duration // how long a commit may take to reach GitHub; default 10m
 	Poll     time.Duration // how often to ask GitHub for it; default 5s
 	Host     string        // named in status descriptions; default the hostname
@@ -184,9 +187,9 @@ type Options struct {
 type Queue struct {
 	opts   Options
 	gh     GitHub
-	ready  chan *Job
-	heavy  chan *Job // heavy jobs, one at a time, so light runs never wait behind them
-	mq     mqState   // each repo's merge queue (#122)
+	wake   chan struct{} // a run was queued or a worker came free; see next
+	heavy  chan *Job     // heavy jobs, one at a time, so light runs never wait behind them
+	mq     mqState       // each repo's merge queue (#122)
 	mu     sync.Mutex
 	jobs   []*Job
 	nextID int
@@ -224,6 +227,9 @@ func New(opts Options, gh GitHub) (*Queue, error) {
 	if opts.Workers <= 0 {
 		opts.Workers = 3
 	}
+	if opts.PerRepo <= 0 || opts.PerRepo > opts.Workers {
+		opts.PerRepo = (opts.Workers + 1) / 2
+	}
 	if opts.LandWait <= 0 {
 		opts.LandWait = 10 * time.Minute
 	}
@@ -251,7 +257,7 @@ func New(opts Options, gh GitHub) (*Queue, error) {
 		opts.Host, _ = os.Hostname()
 		opts.Host, _, _ = strings.Cut(opts.Host, ".")
 	}
-	q := &Queue{opts: opts, gh: gh, ready: make(chan *Job, 1024), heavy: make(chan *Job, 1024), cancel: map[int]context.CancelFunc{}, app: opts.App}
+	q := &Queue{opts: opts, gh: gh, wake: make(chan struct{}, 1), heavy: make(chan *Job, 1024), cancel: map[int]context.CancelFunc{}, app: opts.App}
 	if err := q.load(); err != nil {
 		return nil, err
 	}
@@ -283,7 +289,7 @@ func (q *Queue) Start(ctx context.Context) {
 	q.mu.Unlock()
 	for range q.opts.Workers {
 		q.wg.Add(1)
-		go q.worker(ctx, q.ready)
+		go q.lightWorker(ctx)
 	}
 	q.wg.Add(1)
 	go q.worker(ctx, q.heavy)
@@ -461,9 +467,63 @@ func (q *Queue) land(ctx context.Context, j *Job) {
 		if j.Kind == KindHeavy {
 			q.heavy <- j
 		} else {
-			q.ready <- j
+			q.signal()
 		}
 	}()
+}
+
+// signal wakes a light worker to look for a run.
+func (q *Queue) signal() {
+	select {
+	case q.wake <- struct{}{}:
+	default:
+	}
+}
+
+// lightWorker runs light jobs, taking each from next.
+func (q *Queue) lightWorker(ctx context.Context) {
+	defer q.wg.Done()
+	for {
+		if j := q.next(); j != nil {
+			q.run(ctx, j)
+			// A finished run frees its repo's slot, so a capped repo's next run can start.
+			q.signal()
+			continue
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-q.wake:
+		}
+	}
+}
+
+// next claims the oldest queued light job whose repo holds fewer than PerRepo running jobs,
+// or returns nil.
+func (q *Queue) next() *Job {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	running := map[string]int{}
+	for _, j := range q.jobs {
+		if j.State == Running && j.Kind != KindHeavy {
+			running[j.Repo]++
+		}
+	}
+	var pick *Job
+	for _, j := range q.jobs {
+		if j.State == Queued && j.Kind != KindHeavy && running[j.Repo] < q.opts.PerRepo && (pick == nil || j.ID < pick.ID) {
+			pick = j
+		}
+	}
+	if pick == nil {
+		return nil
+	}
+	// Running before run starts it, so the next call counts it against its repo and no other
+	// worker takes it.
+	pick.State = Running
+	// More runs may be waiting for another worker.
+	q.signal()
+	return pick
 }
 
 func (q *Queue) worker(ctx context.Context, jobs <-chan *Job) {
@@ -483,7 +543,7 @@ func (q *Queue) worker(ctx context.Context, jobs <-chan *Job) {
 // so the queue posts the error.
 func (q *Queue) run(ctx context.Context, j *Job) {
 	q.mu.Lock()
-	if j.State != Queued {
+	if j.State != Queued && j.State != Running {
 		q.mu.Unlock()
 		return
 	}

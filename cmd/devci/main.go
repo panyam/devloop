@@ -11,7 +11,7 @@
 //	devci add [owner/name]     clones a repo for the daemon; with no name, the current folder's
 //	devci remove owner/name    forgets a repo and deletes the daemon's clone
 //	devci repos     lists the repos it has, and why each is or isn't watched
-//	devci serve [-addr 127.0.0.1:7317] [-workers 3] [-root ~/.cache/local-ci/serve] [-runner-root dir]...
+//	devci serve [-addr 127.0.0.1:7317] [-workers 3] [-per-repo N] [-root ~/.cache/local-ci/serve] [-runner-root dir]...
 //
 // LOCAL_CI_SERVE is the URL install and status check (default http://127.0.0.1:7317).
 package main
@@ -244,6 +244,7 @@ func serve(cache, defaultRoot string, args []string) {
 	fs := flag.NewFlagSet("devci serve", flag.ExitOnError)
 	addr := fs.String("addr", "127.0.0.1:7317", "where to listen; loopback only")
 	workers := fs.Int("workers", 3, "runs at once")
+	perRepo := fs.Int("per-repo", 0, "runs one repo may hold at once; 0 means half of -workers, rounded up")
 	keep := fs.Int("keep", 500, "finished runs to keep; older ones go with their logs and artifacts")
 	keepDays := fs.Int("keep-days", 180, "days runs.db keeps a finished run's record and steps")
 	url := fs.String("url", "http://localci:7317", "where the dashboard answers, for check runs' details links")
@@ -271,7 +272,7 @@ func serve(cache, defaultRoot string, args []string) {
 	if err != nil {
 		log.Fatalf("devci: reading the GitHub App: %v", err)
 	}
-	q, err := devci.New(devci.Options{Root: *root, Workers: *workers, RunnerRoots: runnerRoots, Keep: *keep, KeepDays: *keepDays, App: app, URL: *url}, devci.GH{App: app})
+	q, err := devci.New(devci.Options{Root: *root, Workers: *workers, PerRepo: *perRepo, RunnerRoots: runnerRoots, Keep: *keep, KeepDays: *keepDays, App: app, URL: *url}, devci.GH{App: app})
 	if err != nil {
 		log.Fatal(err)
 	}
