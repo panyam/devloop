@@ -63,10 +63,35 @@ from the plan's `current`, such as a release made from another clone after the p
 pushed by the units before it. After each unit it writes `status`, `released`, `tags` and
 `error` back into the file. A rerun skips the units marked done.
 
+`apply` runs each unit in a clean worktree, beside the clone, such as `agni/dagbump-apply`. It
+sits at the same depth as the clone, so a relative `replace` in a go.mod still resolves. Say
+agni's clone is in dev mode, with a `go.work`, npm links and a pre-push hook that runs `dagbump
+dev check`. The worktree is detached at origin's default branch and has none of those, so the
+tests build against the go.mod requires and the push goes through. Uncommitted files in the clone
+don't block a unit, and a unit never edits the clone (issue 143).
+
+- The plan's `head` has to be on origin's default branch, since `apply` releases what origin
+  has. A plan written from a clone with unpushed commits, or from a `dev/` branch, is refused
+  with a message to push or merge first.
+- After a unit succeeds, `apply` removes the worktree. It then fast-forwards the clone when the
+  clone is on its default branch with no uncommitted changes to tracked files, and says so when
+  it isn't.
+- A failed unit keeps its worktree, and the error gives its path. A rerun goes on there, so
+  the update commit is still there.
+- `--in-place` runs each unit in the clone itself, as before.
+
 A release can fail after its tags are pushed, for example when `npm publish` fails. The repo has
 moved, but the rerun doesn't refuse it. When a `failed` unit's tag at the planned version is on
 origin, `apply` resumes the release with `release --resume` (see [Release steps](#release-steps))
-and marks the unit done (issue 76).
+and marks the unit done (issue 76). A release can also fail at its push, for example when a
+pre-push hook refuses it. Then the commit and tag exist only in the kept worktree. When HEAD is
+that tag, or the commit restoring in-repo replaces after it, and the tag sits on top of origin's
+default branch, the rerun pushes the branch and tags first, then resumes.
+
+A failed unit holds back only the units that wait on it in `waits_for`, directly or through
+another held unit. Those keep their status and get `waits for X, which failed` as their error.
+Every other unit still runs. `apply` exits non-zero at the end, with one line per failure and
+the number of units each one held back.
 
 Before the first unit, `apply` checks the npm login of every release that publishes to npm
 itself; see [npm login](#npm-login).
@@ -243,7 +268,9 @@ dagbump runs git, gh, go and npm as you would, so each one finds its credentials
   the place of a PR, and its head pipeline takes the place of the checks. GitLab has no
   prerelease flag, so a prerelease version gets an ordinary release there.
 - **The Go proxy wait** reads `GOPROXY`, `GONOPROXY` and `GOPRIVATE` from `go env`, so a private
-  proxy such as Athens or Artifactory works. Credentials come from `$NETRC` or `~/.netrc`, the
+  proxy such as Athens or Artifactory works. A repo the forge calls private or internal skips
+  the wait, since a public proxy never serves it. It warns unless `GOPRIVATE` or `GONOPROXY`
+  covers the module, because a dependent's `go get` asks the proxy too and fails. Credentials come from `$NETRC` or `~/.netrc`, the
   file the go command reads, or from a `user:pass@` in the `GOPROXY` URL. A 401 or 403 stops
   the wait at once.
 - **npm** `view` and `publish` read `.npmrc`: scoped registries, `registry=` and `_authToken`.
@@ -430,7 +457,7 @@ module of the unit that requires it. The unit's other modules keep their version
 | `status [--markdown] [--fetch] [--post owner/repo[#N]]` | What needs attention: libraries with unreleased commits, units lagging a dependency, clone warnings (including clones behind origin), and what `plan --changed` would release. `--markdown` prints it for a GitHub issue. `--fetch` fetches every clone first. `--post` writes the report to an issue; see [Status report](#status-report) |
 | `plan <seeds> \| --changed \| --vuln [--exclude x] [--to y] [--write] [--carry old]` | The seeds plus everything downstream, in waves, with an action each. A project name seeds all its units. `--to agni` keeps only agni and what it depends on. `--write` saves `dagbump.plan` |
 | `notes [plan] --agent cmd` | Fill bump and notes in the plan file through an agent |
-| `apply [plan] [--dry-run \| --yes] [--proxy-wait 10m] [--check-level test\|build] [--max-releases N] [--ignore-window] [--otp code]` | Check the plan file, then run it wave by wave |
+| `apply [plan] [--dry-run \| --yes] [--proxy-wait 10m] [--check-level test\|build] [--max-releases N] [--ignore-window] [--otp code] [--in-place]` | Check the plan file, then run it wave by wave |
 | `context <name>` | Commits, merges, diffstat and pending updates since the last tag, for writing notes |
 | `update [name] [--push] [--wait 10m] [--check-level test\|build]` | Move deps on other units to their latest tags, tidy, check, commit. Waits for CI-published versions to appear |
 | `release [name] --version vX \| --bump b [--notes f] [--only dirs] [--otp code]` | Tag, push, publish |
@@ -728,8 +755,8 @@ goapplib, pinning servicekit, and pushes goapplib. Then agni pins goapplib's new
 module, and `plan` adds that module's unit as a release ahead of it. Once it releases, the require lags the tag and
 `apply` updates it. `dev off --release` writes `dagbump.plan` seeded with the repo and each
 moved clone that has unreleased commits, kept to the repo and what it depends on (`plan --to`).
-Fill in bump and notes, then run `apply`. `apply` works in the clones the plan was written
-from, so a plan written in a worktree updates and releases that worktree.
+Fill in bump and notes, then run `apply`. `apply` releases from a clean worktree of origin's
+default branch beside the clone the plan was written from, so push or merge the work first.
 
 dagbump's own Go commands run with `GOWORK=off`, so `update`, `release` and the check step
 never build against the links.

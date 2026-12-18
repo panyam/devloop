@@ -29,6 +29,9 @@ config change.
 
 - `apply` reloads the graph before each unit and refuses a unit whose repo moved since the plan.
   `plan --write --carry <old>` rewrites the plan and keeps notes and skips (issue 27).
+- `apply` runs each unit in `applytree.go`'s worktree, detached at origin's default branch, by
+  pointing the manifest spec at it with `DetachedAs` and `DetachedAhead`. Apply tests that move a
+  repo have to push the commit, since an unpushed one never reaches that worktree (issue 143).
 - With `strip_replaces`, release step 4 drops three sets of replaces: those read at load, those
   step 2 adds, and, in a real run, whatever a re-read of each tagged go.mod finds (issue 34). A
   new step that edits go.mod before tagging is covered by the re-read.
