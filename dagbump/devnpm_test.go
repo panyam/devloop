@@ -101,3 +101,47 @@ func TestDevOnLinksAClonesOwnDepOnALinkedSibling(t *testing.T) {
 		t.Fatalf("after dev off, ui's core entry = %q, want %s back", got, published)
 	}
 }
+
+func writeJSON(t *testing.T, dir, body string) {
+	t.Helper()
+	must(t, os.MkdirAll(dir, 0o755))
+	must(t, os.WriteFile(filepath.Join(dir, "package.json"), []byte(body+"\n"), 0o644))
+}
+
+func TestDevOnSummaryGroupsLinksByFolder(t *testing.T) {
+	root := t.TempDir()
+	kit := repo(t, root, "kit", map[string]string{
+		"package.json":      `{"name": "kit", "private": true}` + "\n",
+		"core/package.json": `{"name": "@acme/core", "version": "1.0.0"}` + "\n",
+		"ui/package.json":   `{"name": "@acme/ui", "version": "1.0.0", "peerDependencies": {"@acme/core": "^1", "solid-js": "^1"}}` + "\n",
+		RepoConfigFile:      "npm: [core, ui]\n",
+	}, "v1.0.0")
+	web := repo(t, root, "web", map[string]string{
+		"package.json": `{"name": "web", "private": true, "dependencies": {"@acme/ui": "^1.0.0", "@acme/core": "^1.0.0"}}` + "\n",
+	})
+	g, err := BuildGraph(manifestFor(t, root))
+	must(t, err)
+	mkdirs(t, web, "node_modules/@acme/ui", "node_modules/@acme/core")
+	writeJSON(t, filepath.Join(web, "node_modules", "solid-js"), `{"name": "solid-js", "version": "1.9.18"}`)
+	writeJSON(t, filepath.Join(kit, "node_modules", "solid-js"), `{"name": "solid-js", "version": "1.9.17"}`)
+	writeJSON(t, filepath.Join(kit, "ui", "node_modules", "@acme", "core"), `{"name": "@acme/core", "version": "0.1.0"}`)
+
+	plan, err := g.DevLinks("web", nil)
+	must(t, err)
+	want := `dev on web: 1 project(s) linked
+
+  npm    ./       @acme/core → kit/core
+                  @acme/ui   → kit/ui
+         kit/ui/  @acme/core → kit/core
+  hook   wrote .git/hooks/pre-push to run the dev guard
+`
+	if got := plan.Summary("wrote .git/hooks/pre-push to run the dev guard"); got != want {
+		t.Errorf("summary:\n%s\nwant:\n%s", got, want)
+	}
+	want = `  ! two copies load; have the bundler dedupe them (Vite: resolve.dedupe)
+      solid-js  web 1.9.18  kit/ui 1.9.17
+`
+	if got := plan.Problems(); got != want {
+		t.Errorf("problems:\n%s\nwant:\n%s", got, want)
+	}
+}

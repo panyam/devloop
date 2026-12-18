@@ -43,6 +43,8 @@ func InstallDevGuard(dir string, r *Runner) (string, error) {
 	if !filepath.IsAbs(hook) {
 		hook = filepath.Join(top, hook)
 	}
+	show := relOrAbs(top, hook)
+	installed := false
 	data, err := os.ReadFile(hook)
 	if os.IsNotExist(err) {
 		if _, serr := os.Stat(filepath.Join(top, "scripts", "local-ci")); serr == nil {
@@ -52,6 +54,7 @@ func InstallDevGuard(dir string, r *Runner) (string, error) {
 			if r.DryRun {
 				return "install the local-ci pre-push hook, then add the dev guard to it", nil
 			}
+			installed = true
 			data, err = os.ReadFile(hook)
 		}
 	}
@@ -65,12 +68,15 @@ func InstallDevGuard(dir string, r *Runner) (string, error) {
 		if err := os.WriteFile(hook, []byte("#!/bin/sh\n"+DevGuardBlock), 0o755); err != nil {
 			return "", err
 		}
-		return "wrote " + CompactPath(hook) + " to run the dev guard", nil
+		return "wrote " + show + " to run the dev guard", nil
 	} else if err != nil {
 		return "", err
 	}
 	text := string(data)
 	if strings.Contains(text, DevGuardMarker) {
+		if installed {
+			return "installed local-ci's hook at " + show + "; it runs the dev guard", nil
+		}
 		return "", nil
 	}
 	refuse := func(why string) error {
@@ -89,7 +95,10 @@ func InstallDevGuard(dir string, r *Runner) (string, error) {
 	if err := os.WriteFile(hook, []byte(first+"\n"+DevGuardBlock+rest), 0o755); err != nil {
 		return "", err
 	}
-	return "added the dev guard to " + CompactPath(hook), nil
+	if installed {
+		return "installed local-ci's hook at " + show + " and added the dev guard", nil
+	}
+	return "added the dev guard to " + show, nil
 }
 
 func isShellShebang(line string) bool {
