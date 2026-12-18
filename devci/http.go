@@ -148,7 +148,10 @@ func Handler(q *Queue) http.Handler {
 			}
 			queues = kept
 		}
-		v := listView{Repo: repo, Jobs: q.listRows(jobs, watched), Watched: watched, ScannedAt: at, Repos: repos, Keep: q.keep(), Queues: queues}
+		rq := parseRunQuery(r.URL.Query())
+		rows := q.listRows(jobs, watched)
+		page, matched, pages := rq.apply(rows)
+		v := listView{Repo: repo, Jobs: page, Total: len(rows), Matched: matched, Pages: pages, Query: rq, Watched: watched, ScannedAt: at, Repos: repos, Keep: q.keep(), Queues: queues}
 		if err := listPage.Execute(w, v); err != nil {
 			log.Printf("local-ci serve: the run list stopped part way: %v", err)
 		}
@@ -368,8 +371,12 @@ func files(j Job) []File {
 }
 
 type listView struct {
-	Repo      string // the filter, empty for every repo
-	Jobs      []listRow
+	Repo      string    // the filter, empty for every repo
+	Jobs      []listRow // one page of the runs, filtered and sorted by Query
+	Total     int       // runs before the filter
+	Matched   int       // runs the filter lets through
+	Pages     int
+	Query     runQuery
 	Watched   []Watched // from the last Scan
 	ScannedAt time.Time
 	Repos     []RepoStatus // from the last Scan
@@ -542,7 +549,6 @@ var funcs = template.FuncMap{
 		}
 		return time.Since(t).Truncate(time.Second).String() + " ago"
 	},
-	"unix": func(t time.Time) int64 { return t.Unix() },
 	// since is a compact age for tables: 45s ago, 12m ago, 10h ago, 3d ago.
 	"since": func(t time.Time) string {
 		if t.IsZero() {
@@ -580,20 +586,14 @@ var funcs = template.FuncMap{
 		}
 		return out
 	},
-	"join": strings.Join,
-	"tookSecs": func(j Job) int64 {
-		switch {
-		case j.Started.IsZero():
-			return 0
-		case j.Finished.IsZero():
-			return int64(time.Since(j.Started).Seconds())
-		default:
-			return int64(j.Finished.Sub(j.Started).Seconds())
+	"join":  strings.Join,
+	"chips": func() []chip { return listChips },
+	// sorted marks the column the list is sorted by, for the arrow on its header.
+	"sorted": func(rq runQuery, col string) template.HTMLAttr {
+		if rq.Sort != col {
+			return ""
 		}
-	},
-	// rank orders states for sorting by urgency: failures, then work in progress, then the rest.
-	"rank": func(state string) int {
-		return map[string]int{Failed: 0, Errored: 1, Running: 2, OnGitHub: 2, Queued: 3, Waiting: 4, Passed: 5, Skipped: 6, Superseded: 7}[state]
+		return template.HTMLAttr(map[bool]string{true: ` class="sorted" data-dir="desc"`, false: ` class="sorted" data-dir="asc"`}[rq.Desc])
 	},
 	"took": func(j Job) string {
 		switch {
@@ -618,7 +618,8 @@ pre.tail{max-height:20em}summary{cursor:pointer;color:#555}
 .passed{color:#176f2c}.failed,.error{color:#b42318}.running,.github,.queued,.waiting{color:#8a6100}.superseded{color:#777}
 </style>`
 
-var listPage = template.Must(template.New("list").Funcs(funcs).Parse(`{{define "tags"}}{{range rootTags .}}<code>{{.}}</code> {{end}}{{with moduleTags .}}<span class="more" title="{{join . ", "}}">+{{len .}} module tags</span>{{end}}{{end}}<!DOCTYPE html>
+var listPage = template.Must(template.New("list").Funcs(funcs).Parse(`{{define "tags"}}{{range rootTags .}}<code>{{.}}</code> {{end}}{{with moduleTags .}}<span class="more" title="{{join . ", "}}">+{{len .}} module tags</span>{{end}}{{end}}{{define "pager"}}{{if gt .Pages 1}}<p class="pager">{{if gt .Query.Page 1}}<a href="{{.Query.PageURL 1}}">« First</a> <a href="{{.Query.PageURL .PrevPage}}">‹ Previous</a>{{end}}
+Page {{.Query.Page}} of {{.Pages}}{{if lt .Query.Page .Pages}} <a href="{{.Query.PageURL .NextPage}}">Next ›</a> <a href="{{.Query.PageURL .Pages}}">Last »</a>{{end}}</p>{{end}}{{end}}<!DOCTYPE html>
 <html><head><title>local-ci serve</title>` + style + listStyle + `</head><body>
 <h1>local-ci serve{{if .Repo}}: {{.Repo}}{{end}}</h1>
 <p><a href="/pipeline{{if .Repo}}?repo={{.Repo}}{{end}}">Pipeline</a>: where each PR is, from light CI to release. <a href="/tree">Tree</a>: every repo in dagbump's graph, with what's unreleased, lagging and running.{{if .Repo}} <a href="/">All repos</a>{{end}}</p>
@@ -632,58 +633,55 @@ var listPage = template.Must(template.New("list").Funcs(funcs).Parse(`{{define "
 <td>{{if .LastRun}}<a href="/runs/{{.LastRun}}">#{{.LastRun}}</a> <span class="pill {{.LastState}}">{{.LastState}}</span> {{since .LastAt}}{{end}}</td><td>{{if .Watched}}<span class="passed">yes</span>{{else}}{{.Why}}{{end}}</td></tr>
 {{end}}</tbody></table>{{else}}<p class="watched">No repo has a run here yet, or the first scan hasn't finished. A push gets a run when the repo's CI_MODE is local and this daemon is up.</p>{{end}}
 <p class="watched">The daemon keeps the newest {{.Keep}} finished runs. A repo that isn't onboarded drops off this list once all its runs age out.</p></details>
-<p><input id="filter" type="search" placeholder="Filter runs: repo, branch, commit, PR, tag, state…" autocomplete="off">
-<span id="chips"><button data-f="all">All</button><button data-f="pr">With PR</button><button data-f="nopr">No PR</button><button data-f="default">Default branch</button><button data-f="release">Releases</button></span>
-<span id="count"></span></p>
-<table id="runs"><thead><tr><th data-col="id" data-num>#</th><th data-col="repo">Repo</th><th data-col="branch">Branch</th><th data-col="commit">Commit</th><th data-col="pr">PR</th><th data-col="tags">Tags</th><th data-col="state" data-num>State</th><th data-col="steps" data-num>Steps</th><th data-col="queued" data-num>Queued</th><th data-col="took" data-num>Took</th></tr></thead>
-<tbody>{{range .Jobs}}<tr data-pr="{{if .Linked.IsZero}}?{{else if .HasPR}}1{{end}}" data-default="{{if .OnDefault}}1{{end}}" data-release="{{if .Release}}1{{end}}"><td data-sort="{{.ID}}"><a href="/runs/{{.ID}}">{{.ID}}</a></td><td><a href="/?repo={{.Repo}}">{{.Repo}}</a></td><td>{{.Branch}}{{if eq .Kind "main"}} <span class="kind">main</span>{{end}}{{if eq .Kind "heavy"}} <span class="kind">heavy</span>{{end}}</td>
+<p><input id="filter" type="search" value="{{.Query.Q}}" placeholder="Filter runs: repo, branch, commit, PR, tag, state…" autocomplete="off">
+<span id="bar"><span id="chips">{{range chips}}<button data-f="{{.F}}"{{if eq .F $.Query.Chip}} class="on"{{end}}>{{.Label}}</button>{{end}}</span>
+<span id="count">{{if lt .Matched .Total}}{{.Matched}} of {{.Total}} runs{{else}}{{.Total}} run{{if ne .Total 1}}s{{end}}{{end}}{{if gt .Pages 1}}, page {{.Query.Page}} of {{.Pages}}{{end}}</span></span></p>
+<div id="list">
+<table id="runs"><thead><tr><th data-col="id" data-num{{sorted $.Query "id"}}>#</th><th data-col="repo"{{sorted $.Query "repo"}}>Repo</th><th data-col="branch"{{sorted $.Query "branch"}}>Branch</th><th data-col="commit"{{sorted $.Query "commit"}}>Commit</th><th data-col="pr"{{sorted $.Query "pr"}}>PR</th><th data-col="tags"{{sorted $.Query "tags"}}>Tags</th><th data-col="state" data-num{{sorted $.Query "state"}}>State</th><th data-col="steps" data-num{{sorted $.Query "steps"}}>Steps</th><th data-col="queued" data-num{{sorted $.Query "queued"}}>Queued</th><th data-col="took" data-num{{sorted $.Query "took"}}>Took</th></tr></thead>
+<tbody>{{range .Jobs}}<tr><td><a href="/runs/{{.ID}}">{{.ID}}</a></td><td><a href="/?repo={{.Repo}}">{{.Repo}}</a></td><td>{{.Branch}}{{if eq .Kind "main"}} <span class="kind">main</span>{{end}}{{if eq .Kind "heavy"}} <span class="kind">heavy</span>{{end}}</td>
 <td><a href="https://github.com/{{.Repo}}/commit/{{.SHA}}"><code>{{short .SHA}}</code></a></td>
-<td data-sort="{{range .PRs}}{{.Number}}{{end}}">{{range .PRs}}<a href="{{.URL}}" title="{{.Title}}">#{{.Number}}</a> <span class="pr-{{.State}}">{{.State}}</span> {{end}}{{if .CanOpenPR}}<button class="open-pr" data-id="{{.ID}}">Open PR</button>{{end}}</td>
+<td>{{range .PRs}}<a href="{{.URL}}" title="{{.Title}}">#{{.Number}}</a> <span class="pr-{{.State}}">{{.State}}</span> {{end}}{{if .CanOpenPR}}<button class="open-pr" data-id="{{.ID}}">Open PR</button>{{end}}</td>
 <td>{{template "tags" .Tags}}{{with .Tagged}}{{if .Tags}}→ {{template "tags" .Tags}}{{end}}{{end}}</td>
-<td data-sort="{{rank .State}}"><span class="pill {{.State}}">{{.State}}</span></td>
-<td data-sort="{{.StepsFailed}}.{{.StepsPassed}}">{{if or .StepsPassed .StepsFailed}}<span class="passed">{{.StepsPassed}} passed</span>{{if .StepsFailed}}, <span class="failed">{{.StepsFailed}} failed</span>{{end}}{{end}}</td>
-<td data-sort="{{unix .Enqueued}}" title="{{.Enqueued.Format "2006-01-02 15:04:05"}}">{{since .Enqueued}}</td><td data-sort="{{tookSecs .Job}}">{{took .Job}}</td></tr>
-{{else}}<tr><td colspan="10">No runs yet.</td></tr>{{end}}</tbody>
+<td><span class="pill {{.State}}">{{.State}}</span></td>
+<td>{{if or .StepsPassed .StepsFailed}}<span class="passed">{{.StepsPassed}} passed</span>{{if .StepsFailed}}, <span class="failed">{{.StepsFailed}} failed</span>{{end}}{{end}}</td>
+<td title="{{.Enqueued.Format "2006-01-02 15:04:05"}}">{{since .Enqueued}}</td><td>{{took .Job}}</td></tr>
+{{else}}<tr><td colspan="10">{{if .Total}}No runs match.{{else}}No runs yet.{{end}}</td></tr>{{end}}</tbody>
 </table>
+{{template "pager" .}}</div>
 <script>
-// Sort by a column (click its header, again to flip), filter as you type, and refresh the rows
-// every 3s without losing either: both live in the URL's hash.
-const table = document.getElementById("runs"), filter = document.getElementById("filter"), count = document.getElementById("count");
-const heads = [...table.tHead.rows[0].cells];
-let sortCol = "id", desc = true;
+// Sorting, the filter, the chips and the page live in the URL's query, and the server applies
+// them. A change reloads the bar and the list in place, and so does a refresh every 3s.
+const params = new URLSearchParams(location.search), filter = document.getElementById("filter");
+// Older links kept the view in the hash.
 const hash = new URLSearchParams(location.hash.slice(1));
-if (hash.get("sort")) { sortCol = hash.get("sort"); desc = hash.get("dir") !== "asc"; }
-filter.value = hash.get("q") || "";
-// Chips narrow the rows by what each run is: in a PR, not in one, on the default branch, a release.
-const chips = [...document.querySelectorAll("#chips button")];
-let chip = hash.get("f") || "all";
-// A run whose links GitHub hasn't been asked for yet ("?") counts as neither.
-const keep = r => chip === "pr" ? r.dataset.pr === "1" : chip === "nopr" ? r.dataset.pr === ""
-  : chip === "default" ? r.dataset.default === "1" : chip === "release" ? r.dataset.release === "1" : true;
-chips.forEach(c => c.onclick = () => { chip = c.dataset.f; apply(); });
-const key = (row, i, num) => {
-  const c = row.cells[i]; if (!c) return "";
-  const v = c.dataset.sort ?? c.textContent.trim().toLowerCase();
-  return num ? parseFloat(v) || 0 : v;
-};
-function apply() {
-  const tbody = table.tBodies[0], rows = [...tbody.rows].filter(r => r.cells.length > 1);
-  const i = heads.findIndex(h => h.dataset.col === sortCol), num = i >= 0 && heads[i].hasAttribute("data-num");
-  if (i >= 0) rows.sort((a, b) => { const x = key(a, i, num), y = key(b, i, num); return (x < y ? -1 : x > y ? 1 : 0) * (desc ? -1 : 1); });
-  const q = filter.value.trim().toLowerCase();
-  let shown = 0;
-  for (const r of rows) { r.hidden = !keep(r) || (q !== "" && !r.textContent.toLowerCase().includes(q)); if (!r.hidden) shown++; tbody.append(r); }
-  count.textContent = shown < rows.length ? shown + " of " + rows.length + " runs" : rows.length + " runs";
-  chips.forEach(c => c.classList.toggle("on", c.dataset.f === chip));
-  heads.forEach(h => h.classList.toggle("sorted", h.dataset.col === sortCol));
-  heads.forEach(h => h.dataset.dir = h.dataset.col === sortCol ? (desc ? "desc" : "asc") : "");
-  const p = new URLSearchParams({sort: sortCol, dir: desc ? "desc" : "asc"}); if (q) p.set("q", filter.value.trim()); if (chip !== "all") p.set("f", chip);
-  history.replaceState(null, "", "#" + p);
+for (const k of ["sort", "dir", "q", "f"]) if (hash.get(k) && !params.has(k)) params.set(k, hash.get(k));
+let seq = 0, timer;
+async function load() {
+  const url = location.pathname + (params.size ? "?" + params : ""), mine = ++seq;
+  history.replaceState(null, "", url);
+  let res;
+  try { res = await fetch(url); } catch { return; } // the daemon is restarting
+  if (!res.ok || mine !== seq) return;
+  const doc = new DOMParser().parseFromString(await res.text(), "text/html");
+  if (mine !== seq) return;
+  for (const id of ["bar", "list", "watched"]) document.getElementById(id).replaceWith(doc.getElementById(id));
+  const repos = doc.getElementById("repos"), open = document.getElementById("repos").open;
+  repos.open = open;
+  document.getElementById("repos").replaceWith(repos);
 }
-heads.forEach(h => h.onclick = () => { desc = h.dataset.col === sortCol ? !desc : h.hasAttribute("data-num"); sortCol = h.dataset.col; apply(); });
-filter.oninput = apply;
-// Open PR: the rows are swapped every 3s, so the table listens for the click.
-table.addEventListener("click", async e => {
+function set(k, v) { if (v) params.set(k, v); else params.delete(k); params.delete("page"); load(); }
+filter.oninput = () => { clearTimeout(timer); timer = setTimeout(() => set("q", filter.value.trim()), 250); };
+// The bar and the list are swapped on each load, so the page listens for their clicks.
+document.addEventListener("click", async e => {
+  const chip = e.target.closest("#chips button");
+  if (chip) return set("f", chip.dataset.f === "all" ? "" : chip.dataset.f);
+  const th = e.target.closest("#runs th[data-col]");
+  if (th) {
+    const col = th.dataset.col, same = col === (params.get("sort") || "id");
+    const desc = same ? params.get("dir") === "asc" : th.hasAttribute("data-num");
+    params.set("sort", col); params.set("dir", desc ? "desc" : "asc"); params.delete("page");
+    return load();
+  }
   const b = e.target.closest("button.open-pr"); if (!b) return;
   b.disabled = true; b.textContent = "Opening…";
   const res = await fetch("/runs/" + b.dataset.id + "/open-pr", {method: "POST", headers: {"Content-Type": "application/json"}, body: "{}"});
@@ -691,24 +689,14 @@ table.addEventListener("click", async e => {
   if (body.url) { const a = document.createElement("a"); a.href = body.url; a.textContent = "#" + body.number; b.replaceWith(a); }
   else { b.textContent = "Open PR"; b.disabled = false; b.title = body.error; alert(body.error); }
 });
-apply();
-setInterval(async () => {
-  let res;
-  try { res = await fetch(location.pathname + location.search); } catch { return; } // the daemon is restarting
-  if (!res.ok) return;
-  const doc = new DOMParser().parseFromString(await res.text(), "text/html");
-  table.tBodies[0].replaceWith(doc.getElementById("runs").tBodies[0]);
-  document.getElementById("watched").replaceWith(doc.getElementById("watched"));
-  const repos = doc.getElementById("repos"), open = document.getElementById("repos").open;
-  repos.open = open;
-  document.getElementById("repos").replaceWith(repos);
-  apply();
-}, 3000);
+if (location.hash) load();
+setInterval(load, 3000);
 </script></body></html>`))
 
 const listStyle = `<style>
 #filter{width:28rem;max-width:100%;padding:.35rem .6rem;border:1px solid #ccc;border-radius:6px;font:inherit}
 #count{color:#777;margin-left:.5rem}
+.pager{color:#777}.pager a{margin:0 .3rem}
 table#runs{width:100%;border-collapse:separate;border-spacing:0;border:1px solid #e3e3e3;border-radius:8px;overflow:hidden}
 #runs th{position:sticky;top:0;background:#f7f7f8;border-bottom:1px solid #e3e3e3;cursor:pointer;user-select:none;white-space:nowrap}
 #runs th:hover{background:#efeff1}
