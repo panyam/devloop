@@ -1,5 +1,33 @@
 # Devloop Release Notes
 
+## [v0.9.6] - 2026-12-22
+
+## Merged
+
+- #152 Check for build artifacts with local-ci check-binaries
+- #150 dagbump push: skip the push when nothing was pinned and HEAD is on origin
+- #149 devci: page the run list, 100 runs a page
+- #147 dagbump dev release: get a repo's dev work onto main, then release up to it
+- #146 dagbump dev tag: tag a repo in dev mode as a -dev prerelease over its pins
+- #145 dagbump push: push a clone's dev branch before pinning, and add the top-level command
+- #144 dagbump apply: release from a clean tree, resume a half-done release, skip the proxy wait for private repos
+- #142 dagbump: list a project's dev-mode dependents, and keep dev-mode plans to the repo
+- #141 dagbump dev on: give a repo its own worktree of a clone it can't share
+- #139 devci: send a run to GitHub Actions when the local queue backs up
+- #137 devci: install -workers, and a per-repo cap
+- #136 dagbump dev: share clone links between repos in dev mode
+- #134 dagbump dev on: link clones' own sibling deps, and print a grouped summary
+- #132 dagbump dev: a pre-push guard, and -dev prereleases for npm links
+
+## Commits
+
+- dagbump plan: warn about an npm update to a version npm doesn't serve (c48f8b3)
+- dagbump dev check: say "pull it" when origin has a newer release than a clone (8120035)
+- dagbump dev check: count from the repo's vX.Y.Z tags, and clip the dev push steps (86d3e32)
+- dagbump dev check: say why a push stopped, and give the command for each way on (51a3de4)
+- devci: drop a branch's runs once its PR merges or closes (eeeb742)
+- devci install takes -per-repo (38ee191)
+
 ## [v0.9.0] - 2026-12-17
 
 This release adds dagbump dev mode. A repo can build against local clones of the projects it depends on, so a change in a library shows up without tagging and releasing it first. It also stops a watched binary from restarting its own rule on macOS.
